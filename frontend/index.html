@@ -48,6 +48,10 @@
         <button class="btn btn-sm" style="flex:1" onclick="testTdxRoot()">测试连接</button>
       </div>
       <div id="tdxConfigStatus" style="font-size:12px;margin-top:8px;color:var(--muted)"></div>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button class="btn btn-sm" style="flex:1" onclick="startBatchCache()">批量缓存复权因子</button>
+      </div>
+      <div id="batchCacheStatus" style="font-size:12px;margin-top:8px;color:var(--muted)"></div>
       <p style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5">
         直接从本地 vipdoc 目录解析日线。前复权/后复权由复权因子实时计算（首次需联网获取因子并本地缓存，之后离线可用）。
       </p>

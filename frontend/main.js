@@ -691,6 +691,41 @@ async function testTdxRoot(){
   }finally{hideLoading();}
 }
 
+// 批量预拉取复权因子（聚合单文件，彻底离线）
+async function startBatchCache(){
+  const status=document.getElementById('batchCacheStatus');
+  if(!status)return;
+  status.innerHTML='⏳ 正在启动批量缓存...';
+  try{
+    const j=await fetchJSON(API+'/api/tdx/cache-factors',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+    if(j&&j.ok){
+      status.innerHTML='⏳ 已启动，共 '+(j.total||0)+' 只，缓存中...';
+      pollBatchCache();
+    }else{
+      status.innerHTML='<span style="color:var(--red)">✗ '+(j&&j.msg||'启动失败')+'</span>';
+    }
+  }catch(e){
+    status.innerHTML='<span style="color:var(--red)">✗ '+e.message+'</span>';
+  }
+}
+
+async function pollBatchCache(){
+  const status=document.getElementById('batchCacheStatus');
+  if(!status)return;
+  try{
+    const s=await fetchJSON(API+'/api/tdx/cache-factors/status');
+    if(s.running){
+      const pct=s.total?Math.round(s.done/s.total*100):0;
+      status.innerHTML='⏳ 缓存中 '+s.done+'/'+s.total+' ('+pct+'%) 当前:'+(s.current||'')+(s.stopped?' [已停止]':'');
+      setTimeout(pollBatchCache,1500);
+    }else{
+      status.innerHTML='<span style="color:var(--green)">✓ 批量缓存完成</span> 共 '+s.total+' 只'+(s.error?' 错误:'+s.error:'')+(s.stopped?'（用户中断）':'');
+    }
+  }catch(e){
+    status.innerHTML='<span style="color:var(--red)">✗ 查询进度失败: '+e.message+'</span>';
+  }
+}
+
 
 /* 指标选择/添加 */
 let selectedIndicator=null;

@@ -24,8 +24,18 @@ import pandas as pd
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_cache")
 CONFIG_FILE = os.path.join(CACHE_DIR, "tdx_config.json")
 NAME_FILE = os.path.join(CACHE_DIR, "stock_name_cache.json")
-ADJ_DIR = os.path.join(CACHE_DIR, "adjust_factors")
+ADJ_FILE = os.path.join(CACHE_DIR, "adjust_factors.json")  # 聚合复权因子（单文件，避免几千个小文件）
 BS_INTERVAL = 0.15  # baostock 请求间隔（限流）
+
+# 复权因子聚合缓存（内存 + 单文件）
+_factor_cache = None
+_factor_cache_loaded = False
+_factor_lock = threading.Lock()
+
+# 批量缓存任务状态
+_batch_state = {"running": False, "done": 0, "total": 0, "current": "",
+                "last_code": "", "error": None, "started_at": None, "stopped": False}
+_batch_stop = threading.Event()
 
 DEFAULT_ROOT = r"C:\new_tdx64\vipdoc"
 
@@ -165,44 +175,91 @@ def _bs_logout():
     bs.logout()
 
 
+# ─────────────────────────────────────────────
+# 复权因子聚合存储（单文件 adjust_factors.json）
+# 结构见文件头设计；stocks[code] = {has_factor, query_end, last_adjust,
+#        factors:[{date,fore,back}], no_factor, no_factor_since}
+# ─────────────────────────────────────────────
+def _now_iso() -> str:
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _today_str() -> str:
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _load_factor_cache() -> dict:
+    """读取聚合复权因子缓存到内存（仅首次读盘，之后复用内存对象）。"""
+    global _factor_cache, _factor_cache_loaded
+    with _factor_lock:
+        if _factor_cache_loaded:
+            return _factor_cache
+        cache = {"version": 1, "source": "baostock", "updated_at": None, "stocks": {}}
+        if os.path.exists(ADJ_FILE):
+            try:
+                with open(ADJ_FILE, "r", encoding="utf-8") as f:
+                    cache = json.load(f)
+                if "stocks" not in cache:
+                    cache["stocks"] = {}
+            except Exception:
+                pass
+        _factor_cache = cache
+        _factor_cache_loaded = True
+        return cache
+
+
+def _save_factor_cache():
+    """原子写回聚合复权因子文件（先写 .tmp 再 replace）。"""
+    with _factor_lock:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        tmp = ADJ_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_factor_cache, f, ensure_ascii=False)
+        os.replace(tmp, ADJ_FILE)
+
+
+def _stock_entry_to_df(entry: dict) -> pd.DataFrame:
+    """把 stocks[code] 条目转为 apply_adjustment 需要的 DataFrame。"""
+    factors = entry.get("factors") or []
+    if not factors:
+        return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+    df = pd.DataFrame([
+        {"dividOperateDate": pd.to_datetime(f["date"]),
+         "foreAdjustFactor": float(f["fore"]),
+         "backAdjustFactor": float(f["back"])}
+        for f in factors
+    ])
+    df.sort_values("dividOperateDate", inplace=True)
+    return df
+
+
 def fetch_adjust_factors(code: str, last_date: str) -> pd.DataFrame:
     """
-    获取单只股票的复权因子，优先读本地缓存。
+    获取单只股票的复权因子，优先读聚合缓存（单文件）。
     返回 DataFrame(columns=['dividOperateDate','foreAdjustFactor','backAdjustFactor'])，
     无因子返回空 DataFrame。
     """
+    from datetime import datetime, timedelta
     code = _normalize_code(code)
-    os.makedirs(ADJ_DIR, exist_ok=True)
-    fpath = os.path.join(ADJ_DIR, code + ".csv")
-    mpath = os.path.join(ADJ_DIR, code + ".meta")
+    cache = _load_factor_cache()
+    entry = cache["stocks"].get(code)
 
-    # 读缓存
-    if os.path.exists(mpath):
-        try:
-            with open(mpath, "r", encoding="utf-8") as f:
-                meta = json.load(f)
-            # no_factor 标记：30 天内不重新查询
-            if meta.get("no_factor"):
-                since = meta.get("no_factor_since")
-                if since:
-                    try:
-                        from datetime import datetime, timedelta
-                        if datetime.now() - datetime.strptime(since, "%Y-%m-%d") < timedelta(days=30):
-                            if os.path.exists(fpath):
-                                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
-                                df.sort_values("dividOperateDate", inplace=True)
-                                return df
-                            return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
-                    except Exception:
-                        pass
-            if meta.get("query_end", "") >= last_date and os.path.exists(fpath):
-                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
-                df.sort_values("dividOperateDate", inplace=True)
-                return df
-        except Exception:
-            pass
+    # 命中缓存且仍有效？
+    if entry is not None:
+        if entry.get("no_factor"):
+            since = entry.get("no_factor_since")
+            if since:
+                try:
+                    if datetime.now() - datetime.strptime(since, "%Y-%m-%d") < timedelta(days=30):
+                        return _stock_entry_to_df(entry)
+                except Exception:
+                    pass
+        if entry.get("query_end", "") >= last_date:
+            return _stock_entry_to_df(entry)
 
-    # 需要拉取
+    # 缓存未命中 → 在线拉取并写回聚合文件
     try:
         import baostock as bs
         with _bs_lock:
@@ -214,35 +271,107 @@ def fetch_adjust_factors(code: str, last_date: str) -> pd.DataFrame:
                 if rs.error_code == "0":
                     while rs.next():
                         r = rs.get_row_data()
-                        rows.append({
-                            "dividOperateDate": pd.to_datetime(r[1]),
-                            "foreAdjustFactor": float(r[2]),
-                            "backAdjustFactor": float(r[3]),
-                        })
+                        rows.append({"date": r[1], "fore": float(r[2]), "back": float(r[3])})
                 if rows:
-                    df = pd.DataFrame(rows).sort_values("dividOperateDate")
-                    df.to_csv(fpath, index=False)
-                    with open(mpath, "w", encoding="utf-8") as f:
-                        json.dump({"query_end": last_date, "last_adjust": str(df["dividOperateDate"].max().date())}, f)
-                    return df
+                    entry = {"has_factor": True, "query_end": last_date,
+                             "last_adjust": rows[-1]["date"], "factors": rows, "no_factor": False}
                 else:
-                    # 无因子：标记 no_factor
-                    with open(mpath, "w", encoding="utf-8") as f:
-                        from datetime import datetime
-                        json.dump({"query_end": last_date, "no_factor": True, "no_factor_since": datetime.now().strftime("%Y-%m-%d")}, f)
-                    return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+                    entry = {"has_factor": False, "no_factor": True,
+                             "no_factor_since": _today_str(), "factors": []}
+                cache["stocks"][code] = entry
+                cache["updated_at"] = _now_iso()
+                _save_factor_cache()
+                return _stock_entry_to_df(entry)
+            finally:
+                _bs_logout()
+    except Exception:
+        # 拉取失败：若有旧缓存则沿用，否则返回空
+        if entry is not None:
+            return _stock_entry_to_df(entry)
+        return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+
+
+def batch_cache_factors(codes: list = None) -> dict:
+    """
+    批量预拉取复权因子并写入聚合文件（彻底离线用）。
+    codes 为 None 时默认拉取 vipdoc 下全部本地股票。
+    复用单条 baostock 登录会话，按 100 只落盘一次，返回最终状态。
+    """
+    global _batch_state
+    root = get_config()["vipdoc_root"]
+    if not codes:
+        codes = [c for c, _ in scan_stocks(root)]
+    total = len(codes)
+    from datetime import datetime
+    _batch_state = {"running": True, "done": 0, "total": total, "current": "",
+                    "last_code": "", "error": None, "started_at": _now_iso(), "stopped": False}
+    _batch_stop.clear()
+
+    try:
+        import baostock as bs
+        with _bs_lock:
+            _bs_login()
+            try:
+                cache = _load_factor_cache()
+                last_all = _today_str()
+                for i, raw in enumerate(codes):
+                    if _batch_stop.is_set():
+                        _batch_state["stopped"] = True
+                        break
+                    code = _normalize_code(raw)
+                    _batch_state["current"] = code
+                    _batch_state["done"] = i + 1
+
+                    entry = cache["stocks"].get(code)
+                    need = True
+                    if entry:
+                        if entry.get("no_factor"):
+                            since = entry.get("no_factor_since")
+                            if since and (datetime.now() - datetime.strptime(since, "%Y-%m-%d")).days < 30:
+                                need = False
+                        elif entry.get("query_end", "") >= last_all:
+                            need = False
+                    if not need:
+                        continue
+
+                    try:
+                        bs_code = code[:2] + "." + code[2:]
+                        rs = bs.query_adjust_factor(code=bs_code, start_date="1990-01-01", end_date=last_all)
+                        rows = []
+                        if rs.error_code == "0":
+                            while rs.next():
+                                r = rs.get_row_data()
+                                rows.append({"date": r[1], "fore": float(r[2]), "back": float(r[3])})
+                        if rows:
+                            cache["stocks"][code] = {"has_factor": True, "query_end": last_all,
+                                                     "last_adjust": rows[-1]["date"], "factors": rows, "no_factor": False}
+                        else:
+                            cache["stocks"][code] = {"has_factor": False, "no_factor": True,
+                                                     "no_factor_since": _today_str(), "factors": []}
+                    except Exception as e:
+                        _batch_state["last_error"] = str(e)
+
+                    # 每 100 只落盘一次，避免内存丢失 + 单文件写入开销可控
+                    if (i + 1) % 100 == 0:
+                        cache["updated_at"] = _now_iso()
+                        _save_factor_cache()
+                cache["updated_at"] = _now_iso()
+                _save_factor_cache()
             finally:
                 _bs_logout()
     except Exception as e:
-        # 拉取失败：若有旧缓存则沿用，否则返回空
-        if os.path.exists(fpath):
-            try:
-                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
-                df.sort_values("dividOperateDate", inplace=True)
-                return df
-            except Exception:
-                pass
-        return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+        _batch_state["error"] = str(e)
+    finally:
+        _batch_state["running"] = False
+    return _batch_state
+
+
+def get_batch_state() -> dict:
+    return _batch_state
+
+
+def stop_batch_cache():
+    _batch_stop.set()
 
 
 def apply_adjustment(bfq_df: pd.DataFrame, factor_df: pd.DataFrame):

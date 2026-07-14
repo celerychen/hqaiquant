@@ -227,6 +227,29 @@ async def get_tdx_stocks(root: Optional[str] = Query(None)):
     return {"root": r, "count": len(stocks), "sample": sample}
 
 
+@app.post("/api/tdx/cache-factors")
+async def cache_factors(payload: dict = {}):
+    """
+    批量预拉取复权因子（后台任务），写聚合单文件，彻底离线用。
+    可选 body: {"codes": ["sh600000", ...]}；不传则默认 vipdoc 全部本地股票。
+    """
+    from backend.core.tdx_source import batch_cache_factors, get_batch_state
+    import threading
+    if get_batch_state().get("running"):
+        return {"ok": False, "msg": "已有批量缓存任务在进行中", "state": get_batch_state()}
+    codes = (payload or {}).get("codes")
+    t = threading.Thread(target=batch_cache_factors, args=(codes,), daemon=True)
+    t.start()
+    return {"ok": True, "msg": "已启动批量缓存", "total": get_batch_state().get("total")}
+
+
+@app.get("/api/tdx/cache-factors/status")
+async def cache_factors_status():
+    """批量缓存任务进度"""
+    from backend.core.tdx_source import get_batch_state
+    return get_batch_state()
+
+
 # ─────────────────────────────────────────────
 # K 线数据
 # ─────────────────────────────────────────────
