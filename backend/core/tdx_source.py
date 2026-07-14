@@ -1,0 +1,443 @@
+"""
+通达信(vipdoc)实时数据源 —— 直接从本地 vipdoc 目录解析日线，并实时补齐前复权/后复权。
+
+与离线 CSV 源(stock_data/tdxdata/tdx_output)的区别：
+  - 不再依赖预先批量生成的 CSV，而是按需解析 .day 文件
+  - 前复权(QFQ)/后复权(HFQ)通过 baostock 拉取的复权因子实时计算
+  - 不复权(BFQ)数据完全离线可用；QFQ/HFQ 首次拉取因子后本地缓存
+
+复权算法完整复刻 tdx_full_pipeline.apply_adjustment（已验证）：
+  价格 × 对应交易日的 foreAdjustFactor(前复权) / backAdjustFactor(后复权)
+"""
+
+import os
+import re
+import json
+import time
+import threading
+import socket
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_cache")
+CONFIG_FILE = os.path.join(CACHE_DIR, "tdx_config.json")
+NAME_FILE = os.path.join(CACHE_DIR, "stock_name_cache.json")
+ADJ_DIR = os.path.join(CACHE_DIR, "adjust_factors")
+BS_INTERVAL = 0.15  # baostock 请求间隔（限流）
+
+DEFAULT_ROOT = r"C:\new_tdx64\vipdoc"
+
+# 指数前缀（指数无复权概念，始终返回不复权）
+INDEX_PREFIXES = {
+    "sh": ("000", "999", "110", "950", "510", "512", "513", "515", "516", "517", "518"),
+    "sz": ("399", "159", "150"),
+}
+
+_bs_lock = threading.Lock()          # 串行化 baostock login/logout
+_name_cache: Optional[dict] = None
+_scanned_codes: Optional[set] = None
+
+socket.setdefaulttimeout(60)
+
+
+# ─────────────────────────────────────────────
+# 配置
+# ─────────────────────────────────────────────
+def get_config() -> dict:
+    """返回当前配置：{"vipdoc_root": "..."}"""
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if cfg.get("vipdoc_root"):
+                return cfg
+        except Exception:
+            pass
+    return {"vipdoc_root": DEFAULT_ROOT}
+
+
+def set_config(root: str) -> dict:
+    """
+    设置 vipdoc 根目录，并校验其下存在 lday 目录。
+    成功写入配置，返回 {"ok": True, "vipdoc_root": root, "stocks": N}
+    失败抛出 ValueError（路径无效）
+    """
+    root = (root or "").strip()
+    if not root:
+        raise ValueError("路径不能为空")
+    if not os.path.isdir(root):
+        raise ValueError(f"目录不存在: {root}")
+    # 至少存在一个市场的 lday 目录
+    markets = [m for m in ("sh", "sz", "bj") if os.path.isdir(os.path.join(root, m, "lday"))]
+    if not markets:
+        raise ValueError(f"该目录不是有效的 vipdoc 根目录（未找到 sh/sz/bj 的 lday 子目录）: {root}")
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"vipdoc_root": root}, f, ensure_ascii=False, indent=2)
+
+    n = len(scan_stocks(root))
+    return {"ok": True, "vipdoc_root": root, "markets": markets, "stocks": n}
+
+
+# ─────────────────────────────────────────────
+# 指数判定 / 代码标准化
+# ─────────────────────────────────────────────
+def _is_index(code: str) -> bool:
+    m = re.match(r"^(sh|sz|bj)(\d+)$", code)
+    if not m:
+        return False
+    market, num = m.group(1), m.group(2)
+    return any(num.startswith(pfx) for pfx in INDEX_PREFIXES.get(market, ()))
+
+
+def _normalize_code(code: str) -> str:
+    return code.replace(".", "").lower()
+
+
+# ─────────────────────────────────────────────
+# .day 文件解析（不复权）
+# ─────────────────────────────────────────────
+def parse_day_file(code: str, root: str) -> Optional[pd.DataFrame]:
+    """解析单只股票的 .day 文件，返回以 date 为索引的 BFQ DataFrame。失败返回 None。"""
+    code = _normalize_code(code)
+    mkt = code[:2]
+    fpath = os.path.join(root, mkt, "lday", code + ".day")
+    if not os.path.exists(fpath):
+        # 兼容部分目录结构：直接在 mkt 目录下放 .day
+        fpath = os.path.join(root, mkt, code + ".day")
+    if not os.path.exists(fpath):
+        return None
+    try:
+        with open(fpath, "rb") as f:
+            raw = f.read()
+    except Exception:
+        return None
+    n = len(raw) // 32
+    if n == 0:
+        return None
+    data = np.frombuffer(raw[: n * 32], dtype=np.uint32).reshape(n, 8)
+    dates = data[:, 0]
+    valid = (dates >= 19900101) & (dates <= 20991231)
+    if not np.any(valid):
+        return None
+    data = data[valid]
+    df = pd.DataFrame({
+        "date": pd.to_datetime(data[:, 0].astype(str), format="%Y%m%d"),
+        "open": data[:, 1] / 100.0,
+        "high": data[:, 2] / 100.0,
+        "low": data[:, 3] / 100.0,
+        "close": data[:, 4] / 100.0,
+        "amount": data[:, 5].astype(float),
+        "volume": data[:, 6].astype(float),
+    }).set_index("date").sort_index()
+    return df
+
+
+def scan_stocks(root: str, markets=("sh", "sz")) -> list:
+    """扫描 root 下所有 .day 文件，返回 [(code, path), ...]，按 code 排序。"""
+    fmap = []
+    for mkt in markets:
+        d = os.path.join(root, mkt, "lday")
+        if not os.path.isdir(d):
+            d = os.path.join(root, mkt)
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if fn.endswith(".day"):
+                fmap.append((fn.replace(".day", ""), os.path.join(d, fn)))
+    fmap.sort(key=lambda x: x[0])
+    return fmap
+
+
+# ─────────────────────────────────────────────
+# 复权因子（baostock 在线拉取 + 本地缓存）
+# ─────────────────────────────────────────────
+def _bs_login():
+    import baostock as bs
+    bs.login()
+
+
+def _bs_logout():
+    import baostock as bs
+    bs.logout()
+
+
+def fetch_adjust_factors(code: str, last_date: str) -> pd.DataFrame:
+    """
+    获取单只股票的复权因子，优先读本地缓存。
+    返回 DataFrame(columns=['dividOperateDate','foreAdjustFactor','backAdjustFactor'])，
+    无因子返回空 DataFrame。
+    """
+    code = _normalize_code(code)
+    os.makedirs(ADJ_DIR, exist_ok=True)
+    fpath = os.path.join(ADJ_DIR, code + ".csv")
+    mpath = os.path.join(ADJ_DIR, code + ".meta")
+
+    # 读缓存
+    if os.path.exists(mpath):
+        try:
+            with open(mpath, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            # no_factor 标记：30 天内不重新查询
+            if meta.get("no_factor"):
+                since = meta.get("no_factor_since")
+                if since:
+                    try:
+                        from datetime import datetime, timedelta
+                        if datetime.now() - datetime.strptime(since, "%Y-%m-%d") < timedelta(days=30):
+                            if os.path.exists(fpath):
+                                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
+                                df.sort_values("dividOperateDate", inplace=True)
+                                return df
+                            return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+                    except Exception:
+                        pass
+            if meta.get("query_end", "") >= last_date and os.path.exists(fpath):
+                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
+                df.sort_values("dividOperateDate", inplace=True)
+                return df
+        except Exception:
+            pass
+
+    # 需要拉取
+    try:
+        import baostock as bs
+        with _bs_lock:
+            _bs_login()
+            try:
+                bs_code = code[:2] + "." + code[2:]
+                rs = bs.query_adjust_factor(code=bs_code, start_date="1990-01-01", end_date=last_date)
+                rows = []
+                if rs.error_code == "0":
+                    while rs.next():
+                        r = rs.get_row_data()
+                        rows.append({
+                            "dividOperateDate": pd.to_datetime(r[1]),
+                            "foreAdjustFactor": float(r[2]),
+                            "backAdjustFactor": float(r[3]),
+                        })
+                if rows:
+                    df = pd.DataFrame(rows).sort_values("dividOperateDate")
+                    df.to_csv(fpath, index=False)
+                    with open(mpath, "w", encoding="utf-8") as f:
+                        json.dump({"query_end": last_date, "last_adjust": str(df["dividOperateDate"].max().date())}, f)
+                    return df
+                else:
+                    # 无因子：标记 no_factor
+                    with open(mpath, "w", encoding="utf-8") as f:
+                        from datetime import datetime
+                        json.dump({"query_end": last_date, "no_factor": True, "no_factor_since": datetime.now().strftime("%Y-%m-%d")}, f)
+                    return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+            finally:
+                _bs_logout()
+    except Exception as e:
+        # 拉取失败：若有旧缓存则沿用，否则返回空
+        if os.path.exists(fpath):
+            try:
+                df = pd.read_csv(fpath, parse_dates=["dividOperateDate"])
+                df.sort_values("dividOperateDate", inplace=True)
+                return df
+            except Exception:
+                pass
+        return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
+
+
+def apply_adjustment(bfq_df: pd.DataFrame, factor_df: pd.DataFrame):
+    """
+    BFQ DataFrame + 复权因子 → (qfq_df, hfq_df)
+    算法复刻 tdx_full_pipeline.apply_adjustment（已验证）。
+    """
+    if factor_df is None or factor_df.empty:
+        d = bfq_df.copy()
+        return d, d
+    f_dates = factor_df["dividOperateDate"].values
+    f_fore = factor_df["foreAdjustFactor"].values
+    f_back = factor_df["backAdjustFactor"].values
+    bfq_dates = bfq_df.index.values
+    idx = np.clip(np.searchsorted(f_dates, bfq_dates, side="right") - 1, 0, len(f_dates) - 1)
+    qfq = bfq_df.copy()
+    hfq = bfq_df.copy()
+    for col in ("open", "high", "low", "close"):
+        qfq[col] = (bfq_df[col].values * f_fore[idx]).round(4)
+        hfq[col] = (bfq_df[col].values * f_back[idx]).round(4)
+    return qfq, hfq
+
+
+# ─────────────────────────────────────────────
+# 名称映射（baostock，带本地缓存）
+# ─────────────────────────────────────────────
+def ensure_name_cache(root: str) -> dict:
+    """构建/读取代码→名称映射缓存，返回 {tdx_code: name}。baostock 不可用时返回空字典。"""
+    global _name_cache
+    if _name_cache is not None:
+        return _name_cache
+
+    if os.path.exists(NAME_FILE):
+        try:
+            with open(NAME_FILE, "r", encoding="utf-8") as f:
+                cache = json.load(f)
+            # 仅当扫描到的股票数变化较大时才更新（简单策略：缓存有效就复用）
+            _name_cache = cache.get("name_map", {})
+            return _name_cache
+        except Exception:
+            pass
+
+    nm = {}
+    try:
+        import baostock as bs
+        with _bs_lock:
+            bs.login()
+            try:
+                rs = bs.query_stock_basic()
+                while rs.next():
+                    row = rs.get_row_data()
+                    tdx = row[0].replace(".", "")
+                    nm[tdx] = row[1]
+                # 补充指数
+                from datetime import datetime
+                rs2 = bs.query_all_stock(day=datetime.now().strftime("%Y-%m-%d"))
+                if rs2.error_code == "0":
+                    while rs2.next():
+                        row = rs2.get_row_data()
+                        if row[2] == "2":
+                            nm.setdefault(row[0].replace(".", ""), row[1])
+            finally:
+                bs.logout()
+    except Exception as e:
+        # baostock 不可用：返回空（仅能按代码搜索）
+        nm = {}
+
+    if nm:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(NAME_FILE, "w", encoding="utf-8") as f:
+            json.dump({"name_map": nm}, f, ensure_ascii=False, indent=2)
+    _name_cache = nm
+    return nm
+
+
+def get_stock_name(code: str) -> str:
+    code = _normalize_code(code)
+    return ensure_name_cache(get_config()["vipdoc_root"]).get(code, "")
+
+
+def list_local_stocks(root: str = None) -> list:
+    """返回 vipdoc 下可用股票代码列表（排序）"""
+    root = root or get_config()["vipdoc_root"]
+    global _scanned_codes
+    if _scanned_codes is None:
+        _scanned_codes = {c for c, _ in scan_stocks(root)}
+    return sorted(_scanned_codes)
+
+
+def invalidate_scan_cache():
+    global _scanned_codes
+    _scanned_codes = None
+
+
+# ─────────────────────────────────────────────
+# 搜索（代码 / 名称 / 拼音首字母）
+# ─────────────────────────────────────────────
+def search_stocks(keyword: str, limit: int = 10, root: str = None) -> list:
+    if not keyword:
+        return []
+    kw = keyword.lower().strip()
+    root = root or get_config()["vipdoc_root"]
+    name_cache = ensure_name_cache(root)
+    local_codes = set(list_local_stocks(root))
+
+    initials_cache = {}
+    try:
+        from pypinyin import pinyin, Style
+        for code, name in name_cache.items():
+            try:
+                initials_cache[code] = "".join(p[0][0].lower() for p in pinyin(name, style=Style.FIRST_LETTER))
+            except Exception:
+                initials_cache[code] = ""
+    except ImportError:
+        pass
+
+    results = []
+    for code, name in name_cache.items():
+        if code not in local_codes:
+            continue
+        initials = initials_cache.get(code, "")
+        if (kw in code.lower() or kw in name or (initials and kw in initials)):
+            results.append({"code": code, "name": name, "pinyin": initials, "local": True})
+            if len(results) >= limit:
+                break
+    return results
+
+
+# ─────────────────────────────────────────────
+# 主入口：获取 K 线
+# ─────────────────────────────────────────────
+def get_kline(
+    code: str,
+    adjust: str = "qfq",
+    root: str = None,
+    start_date: str = None,
+    end_date: str = None,
+    limit: int = 750,
+) -> pd.DataFrame:
+    """
+    从 vipdoc 实时解析并复权，返回 K 线 DataFrame。
+    列: date, open, high, low, close, volume, pctChg（date 为普通列，datetime 类型）
+    指数强制不复权；adjust 支持 qfq / hfq / noright(bfq)。
+    """
+    code = _normalize_code(code)
+    root = root or get_config()["vipdoc_root"]
+
+    if _is_index(code):
+        adjust = "noright"
+
+    bfq = parse_day_file(code, root)
+    if bfq is None or bfq.empty:
+        return pd.DataFrame()
+
+    # 计算复权
+    if adjust == "noright":
+        df = bfq.copy()
+    else:
+        last_date = bfq.index.max().strftime("%Y-%m-%d")
+        factor_df = fetch_adjust_factors(code, last_date)
+        qfq, hfq = apply_adjustment(bfq, factor_df)
+        if adjust == "qfq":
+            df = qfq
+        elif adjust == "hfq":
+            df = hfq
+        else:
+            df = bfq.copy()
+        # 复权失败（无因子）时优雅降级为不复权
+        if factor_df.empty and adjust in ("qfq", "hfq"):
+            df = bfq.copy()
+
+    # date 转为普通列
+    df = df.reset_index()
+    df["date"] = pd.to_datetime(df["date"])
+
+    # pctChg
+    if "pctChg" not in df.columns and "close" in df.columns:
+        df["pctChg"] = df["close"].pct_change() * 100
+
+    # 日期过滤（过滤后为空则忽略该条件，返回全部）
+    if start_date:
+        filtered = df[df["date"] >= start_date]
+        if not filtered.empty:
+            df = filtered
+    if end_date:
+        filtered = df[df["date"] <= end_date]
+        if not filtered.empty:
+            df = filtered
+
+    # 取最后 limit 行，按日期升序
+    if limit is not None:
+        df = df.tail(limit)
+    df = df.sort_values("date").reset_index(drop=True)
+
+    # 只保留需要的列（顺序与离线源一致）
+    cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
+    cols = [c for c in cols if c in df.columns]
+    return df[cols]

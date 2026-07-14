@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0" />
+<meta http-equiv="Pragma" content="no-cache" />
+<meta http-equiv="Expires" content="0" />
+  <title>好芹AI量化回测平台</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <link rel="stylesheet" href="/static/main.css" />
+</head>
+<body>
+
+<!-- 顶部标题 -->
+<div class="header">
+  <h1>好芹AI量化回测平台</h1>
+</div>
+
+<!-- 导航栏：四个按钮 -->
+<div class="navbar">
+  <button class="nav-btn active" id="nav-data" onclick="switchNav('data')">📂 数据管理</button>
+  <button class="nav-btn" id="nav-factor" onclick="switchNav('factor')">📊 因子库</button>
+  <button class="nav-btn" id="nav-model" onclick="switchNav('model')">🤖 AI模型构建</button>
+  <button class="nav-btn" id="nav-strategy" onclick="switchNav('strategy')">🧠 策略回测</button>
+</div>
+
+<!-- 主体 -->
+<div class="main">
+
+  <!-- 左侧：数据管理面板 -->
+  <div class="side-panel visible" id="panel-data">
+    <!-- 数据源切换 -->
+    <div class="sp-section">
+      <div class="ds-tab-btns">
+        <button class="ds-tab-btn active" id="ds-csv-btn" onclick="switchDataSource('csv')">离线CSV</button>
+        <button class="ds-tab-btn" id="ds-tdx-btn" onclick="switchDataSource('tdx')">通达信数据源</button>
+      </div>
+    </div>
+
+    <!-- 通达信目录配置（仅 tdx 标签显示） -->
+    <div class="sp-section" id="tdx-config-block" style="display:none">
+      <h3>通达信数据源 (vipdoc)</h3>
+      <label>vipdoc 根目录</label>
+      <input type="text" id="tdxRootInput" value="C:\new_tdx64\vipdoc" style="width:100%" placeholder="如 C:\new_tdx64\vipdoc"/>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button class="btn btn-primary btn-sm" style="flex:1" onclick="applyTdxRoot()">应用配置</button>
+        <button class="btn btn-sm" style="flex:1" onclick="testTdxRoot()">测试连接</button>
+      </div>
+      <div id="tdxConfigStatus" style="font-size:12px;margin-top:8px;color:var(--muted)"></div>
+      <p style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5">
+        直接从本地 vipdoc 目录解析日线。前复权/后复权由复权因子实时计算（首次需联网获取因子并本地缓存，之后离线可用）。
+      </p>
+    </div>
+
+    <!-- 共享：股票数据加载 -->
+    <div class="sp-section" id="data-load-block">
+      <h3 id="data-load-title">离线数据加载</h3>
+      <label>股票代码/拼音/名称</label>
+      <div style="position:relative;margin-bottom:8px;">
+        <input type="text" id="stockSearchInput" placeholder="输入拼音缩写，如 pfyh" style="width:100%;padding-right:24px;" oninput="onStockSearchInput(this.value)" onkeydown="onStockSearchKeydown(event)" autocomplete="off"/>
+        <div id="searchDropdown" style="display:none;position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;background:var(--panel);border:1px solid var(--accent);border-radius:6px;z-index:1000;box-shadow:0 8px 24px rgba(0,0,0,.4);"></div>
+      </div>
+      <input type="text" id="stockCodeInput" value="sh000001" placeholder="sh000001" style="display:none"/>
+      <label>开始日期</label>
+      <input type="date" id="startDateInput" value="2023-01-01"/>
+      <label>结束日期</label>
+      <input type="date" id="endDateInput"/>
+      <button class="btn btn-primary" style="width:100%;margin-top:8px" onclick="loadKline()">加载K线数据</button>
+    </div>
+  </div>
+
+  <!-- 左侧：因子库面板 -->
+  <div class="side-panel" id="panel-factor">
+    <div class="sp-section">
+      <h3>技术指标</h3>
+      <div class="indicator-list">
+
+        <!-- ═══ 均线类因子（分组） ═══ -->
+        <div class="indicator-group" id="group-avg">
+          <div class="indicator-group-title" onclick="toggleGroup('avg')">▸ 均线类因子</div>
+          <div class="indicator-group-body">
+            <div class="indicator-sub-option" id="sub-MA" onclick="selectSubIndicator('MA')">
+              <input type="radio" name="avg-type" id="radio-MA" onchange="selectSubIndicator('MA')"/><label for="radio-MA">普通MA均线</label>
+            </div>
+            <!-- MA 参数 -->
+            <div class="params-area inline-params" id="params-MA">
+              <label>均线周期（逗号分隔）</label>
+              <input type="text" id="param-MA-periods" value="5,10,20,30,60"/>
+              <button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('MA')">添加 MA</button>
+            </div>
+            <div class="indicator-sub-option" id="sub-EMA" onclick="selectSubIndicator('EMA')">
+              <input type="radio" name="avg-type" id="radio-EMA" onchange="selectSubIndicator('EMA')"/><label for="radio-EMA">指数EMA均线</label>
+            </div>
+            <!-- EMA 参数 -->
+            <div class="params-area inline-params" id="params-EMA">
+              <label>EMA周期（逗号分隔）</label>
+              <input type="text" id="param-EMA-periods" value="5,10,20,30,60"/>
+              <button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('EMA')">添加 EMA</button>
+            </div>
+            <div class="indicator-sub-option" id="sub-IIR" onclick="selectSubIndicator('IIR')">
+              <input type="radio" name="avg-type" id="radio-IIR" onchange="selectSubIndicator('IIR')"/><label for="radio-IIR">低通IIR滤波</label>
+            </div>
+            <!-- IIR 参数 -->
+            <div class="params-area inline-params" id="params-IIR">
+              <label>周期（逗号分隔）</label>
+              <input type="text" id="param-IIR-periods" value="5,10,20,30,60"/>
+              <div class="param-row" style="margin-top:6px;">
+                <label>beta（0~1）</label>
+                <input type="number" id="param-IIR-beta" value="0.25" step="0.05" min="0" max="0.99" style="width:65px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('IIR')">添加 IIR</button>
+            </div>
+            <div class="indicator-sub-option" id="sub-ONE_EURO" onclick="selectSubIndicator('ONE_EURO')">
+              <input type="radio" name="avg-type" id="radio-ONE_EURO" onchange="selectSubIndicator('ONE_EURO')"/><label for="radio-ONE_EURO">OneEuro自适应</label>
+            </div>
+            <!-- OneEuro 参数 -->
+            <div class="params-area inline-params" id="params-ONE_EURO">
+              <label>周期（逗号分隔）</label>
+              <input type="text" id="param-ONE_EURO-periods" value="5,10,20,30,60"/>
+              <div class="param-row" style="margin-top:6px;">
+                <label>beta（0~1）</label>
+                <input type="number" id="param-ONE_EURO-beta" value="0.05" step="0.01" min="0" max="0.99" style="width:65px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('ONE_EURO')">添加 OneEuro</button>
+            </div>
+            <div class="indicator-sub-option" id="sub-JMA" onclick="selectSubIndicator('JMA')">
+              <input type="radio" name="avg-type" id="radio-JMA" onchange="selectSubIndicator('JMA')"/><label for="radio-JMA">JMA 自适应均线</label>
+            </div>
+            <!-- JMA 参数 -->
+            <div class="params-area inline-params" id="params-JMA">
+              <label>周期（逗号分隔）</label>
+              <input type="text" id="param-JMA-periods" value="7,14,28"/>
+              <div class="param-row" style="margin-top:6px;">
+                <label>phase（-100~100）</label>
+                <input type="number" id="param-JMA-phase" value="0" step="1" min="-100" max="100" style="width:65px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('JMA')">添加 JMA</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ MACD 因子 ═══ -->
+        <div class="indicator-group" id="group-macd">
+          <div class="indicator-group-title" onclick="toggleGroup('macd')">▸ MACD 因子</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible">
+              <div class="param-row">
+                <label>快线</label>
+                <input type="number" id="param-MACD-fast" value="12" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>慢线</label>
+                <input type="number" id="param-MACD-slow" value="26" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>信号</label>
+                <input type="number" id="param-MACD-signal" value="9" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>均线类型：</label>
+              </div>
+              <div class="param-row" style="padding-left:12px;">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;"><input type="radio" name="macd-ma" value="MA" onchange="onMacdMaTypeChange()"/> MA</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;"><input type="radio" name="macd-ma" value="EMA" checked onchange="onMacdMaTypeChange()"/> EMA</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;"><input type="radio" name="macd-ma" value="IIR" onchange="onMacdMaTypeChange()"/> IIR</label>
+              </div>
+              <div class="param-row" style="padding-left:12px;">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;"><input type="radio" name="macd-ma" value="ONE_EURO" onchange="onMacdMaTypeChange()"/> OneEuro</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;"><input type="radio" name="macd-ma" value="JMA" onchange="onMacdMaTypeChange()"/> JMA</label>
+              </div>
+              <div id="macd-beta-row" style="display:none">
+                <label>beta（OneEuro）</label>
+                <input type="number" id="param-MACD-beta" value="0.05" step="0.0001" min="0" max="0.99" style="width:90px"/>
+              </div>
+              <div id="macd-phase-row" style="display:none">
+                <label>phase（JMA，-100~100）</label>
+                <input type="number" id="param-MACD-phase" value="0" step="1" min="-100" max="100" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;">
+                  <input type="checkbox" id="param-MACD-atr_norm"/> ATR 归一化
+                </label>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('MACD')">添加 MACD</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 均线斜率 SLOPE ═══ -->
+        <div class="indicator-group" id="group-MA_SLOPE">
+          <div class="indicator-group-title" onclick="toggleGroup('MA_SLOPE')">▸ 均线斜率</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-MA_SLOPE">
+              <label>均线周期（逗号分隔）</label>
+              <input type="text" id="param-MA_SLOPE-periods" value="5,10,20,30,60"/>
+              <label>均线类型：</label>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;font-size:12px;"><input type="radio" name="slope-ma" value="MA" checked/> MA</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;font-size:12px;"><input type="radio" name="slope-ma" value="EMA"/> EMA</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;font-size:12px;"><input type="radio" name="slope-ma" value="IIR"/> IIR</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;font-size:12px;"><input type="radio" name="slope-ma" value="ONE_EURO"/> OneEuro</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;font-size:12px;"><input type="radio" name="slope-ma" value="JMA"/> JMA</label>
+              </div>
+              <div id="slope-beta-row" style="display:none">
+                <label>beta（IIR/OneEuro）</label>
+                <input type="number" id="param-MA_SLOPE-beta" value="0.25" step="0.05" min="0" max="0.99" style="width:80px"/>
+              </div>
+              <div id="slope-phase-row" style="display:none">
+                <label>phase（JMA，-100~100）</label>
+                <input type="number" id="param-MA_SLOPE-phase" value="0" step="1" min="-100" max="100" style="width:80px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('MA_SLOPE')">添加</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ RSI ═══ -->
+        <div class="indicator-group" id="group-RSI">
+          <div class="indicator-group-title" onclick="toggleGroup('RSI')">▸ RSI动量</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-RSI"><label>RSI周期（逗号分隔）</label><input type="text" id="param-RSI-periods" value="5,10,20,30,60"/><button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('RSI')">添加</button></div>
+          </div>
+        </div>
+
+        <!-- ═══ 布林带 BOLL ═══ -->
+        <div class="indicator-group" id="group-BOLL">
+          <div class="indicator-group-title" onclick="toggleGroup('BOLL')">▸ BOLL带</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-BOLL"><label>周期Period</label><input type="number" id="param-BOLL-period" value="20"/><label>标准差倍数</label><input type="number" id="param-BOLL-std_dev" value="2" step="0.1"/><button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('BOLL')">添加</button></div>
+          </div>
+        </div>
+
+        <!-- ═══ KDJ ═══ -->
+        <div class="indicator-group" id="group-KDJ">
+          <div class="indicator-group-title" onclick="toggleGroup('KDJ')">▸ KDJ因子</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-KDJ"><label>N周期</label><input type="number" id="param-KDJ-period" value="9"/><button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('KDJ')">添加</button></div>
+          </div>
+        </div>
+
+        <!-- ═══ 成交量 VOL ═══ -->
+        <div class="indicator-group" id="group-VOL">
+          <div class="indicator-group-title" onclick="toggleGroup('VOL')">▸ 成交量VOL</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-VOL"><label>均线周期（逗号分隔）</label><input type="text" id="param-VOL-periods" value="5,10,20,30,60"/><button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('VOL')">添加</button></div>
+          </div>
+        </div>
+
+        <!-- ═══ Yang-Zhang 波动率 ═══ -->
+        <div class="indicator-group" id="group-YZ_VOLATILITY">
+          <div class="indicator-group-title" onclick="toggleGroup('YZ_VOLATILITY')">▸ YZ波动率</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible">
+              <div class="param-row">
+                <label>窗口周期</label>
+                <input type="number" id="param-YZ_VOLATILITY-window" value="20" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;">
+                  <input type="checkbox" id="param-YZ_VOLATILITY-annualize"/> 年化（×√240）
+                </label>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('YZ_VOLATILITY')">添加</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ RSRS 阻力支撑 ═══ -->
+        <div class="indicator-group" id="group-RSRS">
+          <div class="indicator-group-title" onclick="toggleGroup('RSRS')">▸ RSRS因子</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-RSRS"><label>回归窗口 N</label><input type="number" id="param-RSRS-N" value="18" min="3"/><label>标准化窗口 M</label><input type="number" id="param-RSRS-M" value="600" min="10"/><button class="btn btn-primary btn-sm" style="width:100%" onclick="addIndicator('RSRS')">添加</button></div>
+          </div>
+        </div>
+
+        <!-- ═══ ZigZag 之字转向 ═══ -->
+        <div class="indicator-group" id="group-ZIGZAG">
+          <div class="indicator-group-title" onclick="toggleGroup('ZIGZAG')">▸ ZigZag 之字转向</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-ZIGZAG">
+              <div class="param-row">
+                <label>Depth（深度）</label>
+                <input type="number" id="param-ZIGZAG-depth" value="12" min="1" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>Deviation（偏差 %）</label>
+                <input type="number" id="param-ZIGZAG-deviation" value="5" min="1" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>Backstep（回溯步长）</label>
+                <input type="number" id="param-ZIGZAG-backstep" value="3" min="1" style="width:60px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('ZIGZAG')">添加</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 缠论（分型/笔/线段/中枢/买卖点） ═══ -->
+        <div class="indicator-group" id="group-CHAN">
+          <div class="indicator-group-title" onclick="toggleGroup('CHAN')">▸ 缠论（线段/中枢/买卖点）</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-CHAN">
+              <div class="param-row">
+                <label>笔最小间隔K线</label>
+                <input type="number" id="param-CHAN-bi_min_bars" value="5" min="1" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>中枢最少笔数</label>
+                <input type="number" id="param-CHAN-zhongshu_min_bi" value="3" min="2" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>显示买卖点</label>
+                <input type="checkbox" id="param-CHAN-show_signals" checked/>
+              </div>
+              <div class="param-row">
+                <label>中枢画法</label>
+                <select id="param-CHAN-zs_mode" style="width:100%;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12px;">
+                  <option value="peak" selected>震荡带 [DD,GG]（明显宽）</option>
+                  <option value="strict">正统 [ZD,ZG]（核心薄）</option>
+                </select>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('CHAN')">添加</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sp-section">
+      <h3>已显示指标</h3>
+      <div class="added-indicators" id="addedIndicators"><span style="font-size:12px;color:var(--text-muted)">暂无</span></div>
+    </div>
+  </div>
+
+  <!-- 左侧：AI模型构建面板 -->
+  <div class="side-panel" id="panel-model">
+    <div class="sp-section">
+      <h3>模型类型</h3>
+      <div class="model-category">
+        <div class="model-category-title">📈 线性模型</div>
+        <div class="model-category-items"></div>
+      </div>
+      <div class="model-category">
+        <div class="model-category-title">🌲 树模型</div>
+        <div class="model-category-items"></div>
+      </div>
+      <div class="model-category">
+        <div class="model-category-title">🕸️ 时序网络模型</div>
+        <div class="model-category-items"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 左侧：策略回测面板（重构版） -->
+  <div class="side-panel" id="panel-strategy">
+    <div class="sp-section">
+      <h3>策略回测</h3>
+      
+      <!-- BOMA策略参数 -->
+      <div id="boma-params">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;align-items:end;">
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">快线</label>
+            <input type="number" id="param-boma-fast" value="12" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;"/>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">慢线</label>
+            <input type="number" id="param-boma-slow" value="26" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;"/>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">信号线</label>
+            <input type="number" id="param-boma-signal" value="9" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;"/>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">MACD均线类型</label>
+            <select id="param-boma-macd-ma-type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
+              <option value="EMA" selected>EMA</option>
+              <option value="MA">MA</option>
+              <option value="IIR">IIR</option>
+              <option value="ONE_EURO">ONE_EURO</option>
+              <option value="JMA">JMA</option>
+            </select>
+          </div>
+          <div style="grid-column:1 / -1;">
+            <label style="font-size:11px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;margin-top:4px;">
+              <input type="checkbox" id="param-boma-atr-norm" style="width:16px;height:16px;"/> ATR 归一化
+            </label>
+          </div>
+        </div>
+        
+        <div style="font-size:12px;font-weight:600;color:var(--accent);margin-top:16px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border);">均线参数</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;align-items:end;">
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">均线类型</label>
+            <select id="param-boma-ma-type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
+              <option value="EMA" selected>EMA</option>
+              <option value="MA">MA</option>
+              <option value="IIR">IIR</option>
+              <option value="ONE_EURO">ONE_EURO</option>
+              <option value="JMA">JMA</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">周期</label>
+            <input type="number" id="param-boma-ma-period" value="200" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;"/>
+          </div>
+        </div>
+      </div>
+      
+      <button class="btn btn-danger" style="width:100%;margin-top:16px" onclick="runBomaBacktest()">运行回测</button>
+      <button class="btn" style="width:100%;margin-top:8px" onclick="runBomaOptimize()">最优参数回测</button>
+      <div id="boma-optimize-section" style="display:none;margin-top:10px;">
+        <select id="boma-top-select" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12px;">
+          <option value="">-- 请选择最优参数 --</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右侧：K线图表区 -->
+  <div class="chart-area">
+    <div class="chart-toolbar" id="chartToolbar" style="display:none">
+      <div class="stock-title" id="stockTitle">-</div>
+      <div class="stock-price" id="stockPrice" style="margin-left:12px">-</div>
+      <div class="stock-change" id="stockChange">-</div>
+      <div class="period-btns">
+        <button class="period-btn active" onclick="setAdjust(this,'qfq')">前复权</button>
+        <button class="period-btn" onclick="setAdjust(this,'hfq')">后复权</button>
+        <button class="period-btn" onclick="setAdjust(this,'noright')">不复权</button>
+      </div>
+    </div>
+    
+    <!-- 绩效指标展示区（回测时显示） -->
+    <div id="metricsDisplay" style="display:none;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--border);">
+      <div id="metricsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;"></div>
+    </div>
+    
+    <div class="charts-container">
+    <div id="chart-kline" class="chart-canvas"></div>
+    <div id="chart-volume" class="chart-canvas"></div>
+    <div id="chart-slope" class="chart-canvas" style="display:none"></div>
+    <div id="chart-macd" class="chart-canvas" style="display:none"></div>
+    <div id="chart-macd-atr" class="chart-canvas" style="display:none"></div>
+    <div id="chart-rsi" class="chart-canvas" style="display:none"></div>
+    <div id="chart-kdj" class="chart-canvas" style="display:none"></div>
+    <div id="chart-vol" class="chart-canvas" style="display:none"></div>
+    <div id="chart-yz-volatility" class="chart-canvas" style="display:none"></div>
+    <div id="chart-rsrs" class="chart-canvas" style="display:none"></div>
+    <div id="chart-equity" class="chart-canvas"></div>
+    </div>
+  </div>
+</div>
+
+<div class="loading-mask" id="loadingMask"><div class="spinner"></div><div class="loading-text" id="loadingText">加载中...</div></div>
+<div class="toast" id="toast"></div>
+
+<!-- 右键菜单：标注 -->
+<div id="contextMenu" class="context-menu">
+  <div class="menu-item" data-type="close_buy">📈 标注为收盘买入</div>
+  <div class="menu-item" data-type="open_buy">📈 标注为开盘买入</div>
+  <div class="menu-item" data-type="open_sell">📉 标注为开盘卖出</div>
+  <div class="menu-item" data-type="close_sell">📉 标注为收盘卖出</div>
+  <div class="menu-separator"></div>
+  <div class="menu-item" data-type="cancel">❌ 取消</div>
+</div>
+
+<!-- 右键菜单：删除标注 -->
+<div id="deleteMenu" class="context-menu">
+  <div class="menu-item" data-type="delete">🗑️ 删除标记</div>
+  <div class="menu-separator"></div>
+  <div class="menu-item" data-type="cancel">❌ 取消</div>
+</div>
+
+<script src="/static/main.js?v=__BUILD__"></script>
+
+</body>
+</html>

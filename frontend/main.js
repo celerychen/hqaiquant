@@ -1,0 +1,2086 @@
+const API='';
+const APP_VERSION="2026-07-10-autochan";
+let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
+let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
+let addedIndicators=[];
+let currentSignals=[];
+let currentStrategy='boma';
+let chartKline=null,chartVolume=null,chartEquity=null;
+let chartSlope=null,chartMacd=null,chartMacdAtr=null,chartRsi=null,chartKdj=null,chartVol=null,chartRsrs=null,chartYzVolatility=null;
+let zigzagData=null;  // ZigZag 指标数据缓存
+let chanData=null;    // 缠论指标数据缓存
+let chanZsMode='peak'; // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
+var sharedZoom = { start: 0, end: 100 };
+var chartsInitialized = false;
+
+// 指标窗口配置（模块化管理）- 移除 MACD_ATR（已合并到 MACD）
+const INDICATOR_WINDOWS = {
+  'MA_SLOPE':  { id: 'chart-slope',   title: '均线斜率 (SLOPE)',  yAxis: { scale: false, min: null, max: null, formatter: v => v!=null ? v.toFixed(1)+'°' : '' } },
+  'MACD':      { id: 'chart-macd',    title: 'MACD',               yAxis: { scale: true } },
+  'RSI':       { id: 'chart-rsi',     title: 'RSI',                yAxis: { scale: false, min: 0, max: 100 } },
+  'KDJ':       { id: 'chart-kdj',     title: 'KDJ',                yAxis: { scale: false } },
+  'VOL':       { id: 'chart-vol',      title: 'VOL',                yAxis: { scale: true, formatter: v => v>=1e8?(v/1e8).toFixed(1)+'亿':v>=1e4?(v/1e4).toFixed(0)+'万':v } },
+  'RSRS':      { id: 'chart-rsrs',     title: 'RSRS 阻力支撑强度',  yAxis: { scale: true } },
+  'YZ_VOLATILITY': { id: 'chart-yz-volatility', title: 'Yang-Zhang 波动率', yAxis: { scale: true, formatter: v => v!=null ? (v*100).toFixed(2)+'%' : '' } },
+  'EQUITY':    { id: 'chart-equity',   title: '策略净值曲线',       yAxis: { scale: true, formatter: v => v!=null ? '¥'+(v/1e4).toFixed(2)+'万' : '' } }
+};
+
+// 叠加到K线的指标
+const OVERLAY_INDICATORS = ['MA', 'EMA', 'BOLL', 'IIR', 'ONE_EURO', 'JMA'];
+
+// 叠加到成交量的指标
+const VOL_OVERLAY_INDICATORS = ['VOL'];
+
+const COLORS = ['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
+
+function makeDataZoom() {
+  return [
+    { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, height: 14, bottom: 2, borderColor: '#30363d', backgroundColor: '#161b22', fillerColor: 'rgba(88,166,255,.15)', handleStyle: { color: '#58a6ff', borderColor: '#58a6ff' }, moveHandleStyle: { color: '#58a6ff' }, textStyle: { color: '#8b949e', fontSize: 10 } },
+    { type: 'inside', xAxisIndex: 0 }
+  ];
+}
+
+function showLoading(t){document.getElementById('loadingText').textContent=t;document.getElementById('loadingMask').classList.add('visible');}
+function hideLoading(){document.getElementById('loadingMask').classList.remove('visible');}
+function toast(msg,type='success'){const el=document.getElementById('toast');el.textContent=msg;el.className='toast show '+type;setTimeout(()=>el.classList.remove('show'),3000);}
+async function fetchJSON(url, opts = {}) {
+  // 添加超时处理（30秒）
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  
+  try {
+    const r = await fetch(url, { ...opts, signal: controller.signal });
+    clearTimeout(timeout);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || '请求失败');
+    return j;
+  } catch (e) {
+    clearTimeout(timeout);
+    if (e.name === 'AbortError') {
+      throw new Error('请求超时（30秒），请重试');
+    }
+    throw e;
+  }
+}
+
+/* 股票搜索 */
+let _searchTimer=null;
+let _searchResults=[];
+let _searchIdx=-1;
+
+function onStockSearchInput(val){
+  const dd=document.getElementById('searchDropdown');
+  if(!val.trim()){dd.style.display='none';return;}
+  clearTimeout(_searchTimer);
+  _searchTimer=setTimeout(()=>doStockSearch(val.trim()),200);
+}
+
+async function doStockSearch(kw){
+  const dd=document.getElementById('searchDropdown');
+  try{
+    const j=await fetch('/api/stocks/search?q='+encodeURIComponent(kw)+'&source='+currentSource);
+    const d=await j.json();
+    _searchResults=d.results||[];
+    _searchIdx=-1;
+    if(_searchResults.length===0){
+      dd.innerHTML='<div style="padding:10px 12px;color:var(--text-muted);font-size:12px;">无匹配结果</div>';
+      dd.style.display='block';
+      return;
+    }
+    dd.innerHTML=_searchResults.map((r,i)=>{
+      const localTag=r.local?' <span class="local-tag">本地</span>':'';
+      return '<div class="search-item" data-idx="'+i+'" onclick="selectStock('+i+')"><span><span class="code">'+r.code+'</span><span class="name">'+r.name+'</span></span>'+localTag+'</div>';
+    }).join('');
+    dd.style.display='block';
+  }catch(e){dd.style.display='none';}
+}
+
+function onStockSearchKeydown(e){
+  const dd=document.getElementById('searchDropdown');
+  if(dd.style.display!=='block')return;
+  if(e.key==='ArrowDown'){
+    e.preventDefault();_searchIdx=Math.min(_searchIdx+1,_searchResults.length-1);updateSearchHighlight();
+  }else if(e.key==='ArrowUp'){
+    e.preventDefault();_searchIdx=Math.max(_searchIdx-1,0);updateSearchHighlight();
+  }else if(e.key==='Enter'&&_searchIdx>=0){
+    e.preventDefault();selectStock(_searchIdx);
+  }else if(e.key==='Escape'){
+    dd.style.display='none';
+  }
+}
+
+function updateSearchHighlight(){
+  document.querySelectorAll('.search-item').forEach((el,i)=>{
+    el.classList.toggle('active',i===_searchIdx);
+  });
+}
+
+function selectStock(idx){
+  const r=_searchResults[idx];
+  if(!r)return;
+  document.getElementById('stockSearchInput').value=r.name+' ('+r.code+')';
+  document.getElementById('stockCodeInput').value=r.code;
+  document.getElementById('searchDropdown').style.display='none';
+  loadKline();
+}
+
+/* 导航切换 */
+function switchNav(tab){
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
+  document.getElementById('nav-'+tab).classList.add('active');
+  ['data','factor','strategy','model'].forEach(t=>document.getElementById('panel-'+t).classList.remove('visible'));
+  document.getElementById('panel-'+tab).classList.add('visible');
+}
+
+/* 图表初始化 */
+function initCharts(){
+  if (chartsInitialized) return; // 防止重复初始化
+  chartsInitialized = true;
+
+  chartKline=echarts.init(document.getElementById('chart-kline'),'dark');
+  chartVolume=echarts.init(document.getElementById('chart-volume'),'dark');
+  chartEquity=echarts.init(document.getElementById('chart-equity'),'dark');
+
+  // 初始化指标窗口图表
+  chartSlope=echarts.init(document.getElementById('chart-slope'),'dark');
+  chartMacd=echarts.init(document.getElementById('chart-macd'),'dark');
+  chartMacdAtr=echarts.init(document.getElementById('chart-macd-atr'),'dark');
+  chartRsi=echarts.init(document.getElementById('chart-rsi'),'dark');
+  chartKdj=echarts.init(document.getElementById('chart-kdj'),'dark');
+  chartVol=echarts.init(document.getElementById('chart-vol'),'dark');
+  chartRsrs=echarts.init(document.getElementById('chart-rsrs'),'dark');
+  chartYzVolatility=echarts.init(document.getElementById('chart-yz-volatility'),'dark');
+
+  // 所有图表实例列表
+  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartEquity];
+
+  // 统一的缩放同步函数（防止 datazoom 事件递归）
+  var _isSyncing = false;
+  function syncZoom(sourceChart) {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    try {
+    var opt = sourceChart.getOption();
+    var dz = opt.dataZoom;
+    if (!dz || !dz[0]) return;
+    sharedZoom.start = dz[0].start;
+    sharedZoom.end = dz[0].end;
+
+    // 构建统一的 dataZoom 配置（start/end 都包含）
+    var klineDz = makeDataZoom();
+    var subDz = [
+      { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false },
+      { type: 'inside', xAxisIndex: 0 }
+    ];
+
+    allCharts.forEach(function(c) {
+      if (c && !c.isDisposed() && c !== sourceChart) {
+        if (c === chartKline) {
+          // K线图保持slider可见
+          c.setOption({dataZoom: klineDz}, false);
+        } else {
+          // 副图：slider隐藏但保留配置
+          c.setOption({dataZoom: subDz}, false);
+        }
+      }
+    });
+    } finally { _isSyncing = false; }
+  }
+
+  // 为所有图表添加缩放事件监听
+  allCharts.forEach(function(c) {
+    if (c) {
+      c.on('datazoom', function() {
+        syncZoom(c);
+      });
+    }
+  });
+
+  window.addEventListener('resize', ()=>{
+    allCharts.forEach(c=>{if(c&&!c.isDisposed())c.resize();});
+  });
+
+  // 键盘缩放和平移：↑ 放大 ↓ 缩小 ← 左移 → 右移
+  window.addEventListener('keydown', function(e) {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    var range = sharedZoom.end - sharedZoom.start;
+    var newStart, newEnd;
+    if (e.key === 'ArrowUp') {
+      // 放大：缩小可见范围
+      var zoomStep = Math.max(range * 0.15, 0.5);
+      newStart = Math.min(sharedZoom.start + zoomStep / 2, sharedZoom.end - 5);
+      newEnd   = Math.max(sharedZoom.end - zoomStep / 2, sharedZoom.start + 5);
+    } else if (e.key === 'ArrowDown') {
+      // 缩小：扩大可见范围
+      var zoomStep = Math.max(range * 0.15, 0.5);
+      newStart = Math.max(sharedZoom.start - zoomStep / 2, 0);
+      newEnd   = Math.min(sharedZoom.end + zoomStep / 2, 100);
+    } else if (e.key === 'ArrowLeft') {
+      // 左移：显示更早的数据
+      var shift = range * 0.05;
+      newStart = Math.max(0, sharedZoom.start - shift);
+      newEnd = newStart + range;
+      if (newEnd > 100) { newEnd = 100; newStart = 100 - range; }
+    } else {
+      // 右移：显示更新的数据
+      var shift = range * 0.05;
+      newEnd = Math.min(100, sharedZoom.end + shift);
+      newStart = newEnd - range;
+      if (newStart < 0) { newStart = 0; newEnd = range; }
+    }
+    if (chartKline && !chartKline.isDisposed()) {
+      chartKline.dispatchAction({ type: 'dataZoom', start: newStart, end: newEnd });
+    }
+  });
+
+  // 恢复用户自定义的图表高度并启用拖拽调整
+  restoreChartHeights();
+  setupChartResizers();
+}
+
+/* ========== 图表高度拖拽调整 ========== */
+const CHART_MIN_H = 80;    // 每张图最小高度
+const CHART_MAX_H = 900;   // 每张图最大高度（封顶）
+const CHART_DEFAULT_H = {  // 各图默认高度（与 main.css 保持一致）
+  'chart-kline':400, 'chart-volume':200,
+  'chart-slope':180, 'chart-macd':180, 'chart-macd-atr':180,
+  'chart-rsi':180, 'chart-kdj':180, 'chart-vol':180,
+  'chart-rsrs':180, 'chart-yz-volatility':180, 'chart-equity':280
+};
+const CHART_H_STORAGE_KEY = 'hqaiquant_chart_heights';
+
+// 容器 id -> 对应 ECharts 实例
+function chartInstanceById(id){
+  switch(id){
+    case 'chart-kline': return chartKline;
+    case 'chart-volume': return chartVolume;
+    case 'chart-slope': return chartSlope;
+    case 'chart-macd': return chartMacd;
+    case 'chart-macd-atr': return chartMacdAtr;
+    case 'chart-rsi': return chartRsi;
+    case 'chart-kdj': return chartKdj;
+    case 'chart-vol': return chartVol;
+    case 'chart-rsrs': return chartRsrs;
+    case 'chart-yz-volatility': return chartYzVolatility;
+    case 'chart-equity': return chartEquity;
+    default: return null;
+  }
+}
+
+function loadChartHeights(){
+  try{ return JSON.parse(localStorage.getItem(CHART_H_STORAGE_KEY)) || {}; }
+  catch(e){ return {}; }
+}
+function saveChartHeight(id, h){
+  const m = loadChartHeights();
+  m[id] = h;
+  try{ localStorage.setItem(CHART_H_STORAGE_KEY, JSON.stringify(m)); }catch(e){}
+}
+
+// 初始化时从 localStorage 恢复各图自定义高度（无记录则保持 CSS 默认）
+function restoreChartHeights(){
+  const m = loadChartHeights();
+  Object.keys(CHART_DEFAULT_H).forEach(id=>{
+    const el = document.getElementById(id);
+    if(!el) return;
+    let h = m[id];
+    if(typeof h!=='number' || isNaN(h)) return;
+    h = Math.max(CHART_MIN_H, Math.min(CHART_MAX_H, h));
+    el.style.height = h + 'px';
+  });
+}
+
+// 给每个图表容器追加/重建底部拖拽条，实现鼠标上下拖动改高度
+// 每次都重建并追加到容器末尾，确保拖拽条永远位于 ECharts 画布之上，不会被遮挡拦截
+function setupChartResizers(){
+  Object.keys(CHART_DEFAULT_H).forEach(id=>{
+    const el = document.getElementById(id);
+    if(!el) return;
+    // 先移除旧的（换股票 rebuild 后画布会被重新插入，旧拖拽条可能落在画布下方）
+    const old = el.querySelector(':scope > .chart-resizer');
+    if(old) old.remove();
+
+    const rz = document.createElement('div');
+    rz.className = 'chart-resizer';
+    rz.title = '拖动调整图表高度';
+    el.appendChild(rz); // 末尾追加 → 绘制顺序/层级最后，永远在画布之上
+
+    let startY = 0, startH = 0;
+    const onMove = (ev)=>{
+      const dy = ev.clientY - startY;
+      const h = Math.max(CHART_MIN_H, Math.min(CHART_MAX_H, startH + dy));
+      el.style.height = h + 'px';
+      const inst = chartInstanceById(id);
+      if(inst && !inst.isDisposed()) inst.resize();
+    };
+    const onUp = ()=>{
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      rz.classList.remove('dragging');
+      document.body.style.userSelect = '';
+      saveChartHeight(id, Math.round(el.getBoundingClientRect().height));
+    };
+    // 监听挂在拖拽条本身：mousedown 落在拖拽条上（其 z-index 最高）而非画布，
+    // 并 stopPropagation + preventDefault，阻止 ECharts 的 inside-zoom 抢走拖拽事件
+    rz.addEventListener('mousedown',(ev)=>{
+      if(ev.button!==0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      startY = ev.clientY;
+      startH = el.getBoundingClientRect().height;
+      rz.classList.add('dragging');
+      document.body.style.userSelect = 'none';
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  });
+}
+
+// 指标窗口图表实例映射（移除了 MACD_ATR，已合并到 MACD）
+const INDICATOR_CHARTS = {
+  'MA_SLOPE': () => chartSlope,
+  'MACD': () => chartMacd,
+  'RSI': () => chartRsi,
+  'KDJ': () => chartKdj,
+  'VOL': () => chartVol,
+  'RSRS': () => chartRsrs,
+  'YZ_VOLATILITY': () => chartYzVolatility,
+  'EQUITY': () => chartEquity
+
+  
+
+};
+
+// 获取指标的Y轴配置
+function getYAxisConfig(indName) {
+  const cfg = INDICATOR_WINDOWS[indName];
+  if (!cfg || !cfg.yAxis) return {};
+  const yCfg = cfg.yAxis;
+  const result = { scale: yCfg.scale || false };
+  if (yCfg.min !== null) result.min = yCfg.min;
+  if (yCfg.max !== null) result.max = yCfg.max;
+  return result;
+}
+
+// 获取Y轴刻度格式化函数
+function getYAxisFormatter(indName) {
+  const cfg = INDICATOR_WINDOWS[indName];
+  return cfg && cfg.yAxis ? cfg.yAxis.formatter : null;
+}
+
+// 构建指标系列数据
+function buildIndicatorSeries(indicators, indName) {
+  const dates = currentKlineData.map(d => d.date);
+  const series = [];
+  let ci = 0;
+
+  for (const ind of indicators) {
+    const m = {};
+    for (const row of ind.data) m[row.date] = row;
+    const keys = Object.keys(ind.data[0] || {}).filter(k => k !== 'date' && k !== 'close');
+
+    for (const key of keys) {
+      const vals = dates.map(d => m[d] ? m[d][key] ?? null : null);
+      const color = COLORS[ci % COLORS.length];
+
+      // MACD类指标需要特殊处理（DIF/DEA为线，MACD柱为 bar）
+      if (indName === 'MACD') {
+        if (key === 'DIF' || key === 'DEA') {
+          series.push({
+            name: key,
+            type: 'line',
+            data: vals,
+            smooth: false,
+            symbol: 'none',
+            lineStyle: { width: 1.5, color: color },
+            itemStyle: { color: color }
+          });
+        } else if (key === 'MACD' || key === 'ATR') {
+          series.push({
+            name: key,
+            type: 'bar',
+            data: vals.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#f85149' : '#3fb950' } })),
+            barWidth: '60%'
+          });
+        } else {
+          series.push({
+            name: key,
+            type: 'line',
+            data: vals,
+            smooth: false,
+            symbol: 'none',
+            lineStyle: { width: 1.5, color: color },
+            itemStyle: { color: color }
+          });
+        }
+      } else {
+        series.push({
+          name: key,
+          type: 'line',
+          data: vals,
+          smooth: false,
+          symbol: 'none',
+          lineStyle: { width: 1.5, color: color },
+          itemStyle: { color: color }
+        });
+      }
+      ci++;
+    }
+  }
+  return series;
+}
+
+// 渲染指标窗口（模块化统一函数）
+function renderIndicatorWindow(indName) {
+  // 特殊处理 EQUITY（净值曲线）
+  if (indName === 'EQUITY') {
+    renderEquityWindow();
+    return;
+  }
+
+  const cfg = INDICATOR_WINDOWS[indName];
+  if (!cfg) return;
+
+  const chartFn = INDICATOR_CHARTS[indName];
+  if (!chartFn) return;
+  const chart = chartFn();
+
+  const el = document.getElementById(cfg.id);
+  const indicators = addedIndicators.filter(i => i.name === indName);
+
+  if (indicators.length === 0) {
+    el.style.display = 'none';
+    if (chart && !chart.isDisposed()) chart.setOption({ series: [] }, true);
+    return;
+  }
+
+  el.style.display = 'block';
+  chart.resize();
+
+  const dates = currentKlineData.map(d => d.date);
+  const series = buildIndicatorSeries(indicators, indName);
+  const yAxisConfig = getYAxisConfig(indName);
+  const formatterFn = getYAxisFormatter(indName);
+
+  chart.setOption({
+    backgroundColor: '#0d1117',
+    animation: false,
+    title: { text: cfg.title, textStyle: { color: '#8b949e', fontSize: 12 }, left: 12, top: 4 },
+    tooltip: { trigger: 'axis', backgroundColor: '#161b22', borderColor: '#30363d', textStyle: { color: '#e6edf3', fontSize: 11 } },
+    legend: { top: 2, right: 70, textStyle: { color: '#8b949e', fontSize: 11 }, data: series.map(s => s.name) },
+    grid: { left: '60px', right: '60px', top: '28px', bottom: '36px' },
+    xAxis: { type: 'category', data: dates, axisLine: { lineStyle: { color: '#30363d' } }, axisLabel: { color: '#8b949e', fontSize: 10, show: false }, splitLine: { show: false } },
+    yAxis: {
+      type: 'value',
+      position: 'right',
+      ...yAxisConfig,
+      axisLabel: {
+        color: '#8b949e',
+        fontSize: 10,
+        formatter: formatterFn ? formatterFn : undefined
+      },
+      splitLine: { lineStyle: { color: '#21262d' } }
+    },
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
+    series: series
+  }, true);
+}
+
+// 渲染净值曲线窗口
+function renderEquityWindow() {
+  if (!window.currentEquityData || !window.currentEquityData.length) return;
+  if (!chartEquity) return;
+
+  const cfg = INDICATOR_WINDOWS['EQUITY'];
+  const el = document.getElementById(cfg.id);
+  el.style.display = 'block';
+  chartEquity.resize();
+
+  const equity = window.currentEquityData;
+  const buyHoldEquity = window.currentBuyHoldEquity || [];
+
+  // 构建日期到净值的映射
+  const equityMap = {};
+  equity.forEach(d => { equityMap[d.date] = d.equity; });
+
+  const buyHoldMap = {};
+  buyHoldEquity.forEach(d => { buyHoldMap[d.date] = d.equity; });
+
+  // 使用 currentKlineData 的日期作为 X 轴（确保同步）
+  const dates = currentKlineData.map(d => d.date);
+
+  // 构建净值序列（无数据的地方为 null）
+  const equityVals = dates.map(d => equityMap[d] !== undefined ? equityMap[d] : null);
+  const buyHoldVals = dates.map(d => buyHoldMap[d] !== undefined ? buyHoldMap[d] : null);
+
+  const series = [{
+    name: '策略净值',
+    type: 'line',
+    data: equityVals,
+    smooth: false,
+    symbol: 'none',
+    lineStyle: { width: 2, color: '#58a6ff' },
+    connectNulls: true,  // 连接非 null 的数据点
+    areaStyle: {
+      color: {
+        type: 'linear',
+        x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [
+          { offset: 0, color: 'rgba(88,166,255,.25)' },
+          { offset: 1, color: 'rgba(88,166,255,0)' }
+        ]
+      }
+    }
+  }];
+
+  if (buyHoldEquity && buyHoldEquity.length) {
+    series.push({
+      name: '买入持有',
+      type: 'line',
+      data: buyHoldVals,
+      smooth: false,
+      symbol: 'none',
+      lineStyle: { width: 1, color: '#8b949e', type: 'dashed' },
+      connectNulls: true
+    });
+  }
+
+  chartEquity.setOption({
+    backgroundColor: '#0d1117',
+    animation: false,
+    title: { text: cfg.title, textStyle: { color: '#8b949e', fontSize: 12 }, left: 12, top: 4 },
+    tooltip: { trigger: 'axis', backgroundColor: '#161b22', borderColor: '#30363d', textStyle: { color: '#e6edf3', fontSize: 11 } },
+    legend: { top: 2, right: 70, textStyle: { color: '#8b949e', fontSize: 11 }, data: series.map(s => s.name) },
+    grid: { left: '70px', right: '60px', top: '28px', bottom: '36px' },
+    xAxis: { type: 'category', data: dates, axisLine: { lineStyle: { color: '#30363d' } }, axisLabel: { color: '#8b949e', fontSize: 10, show: false }, splitLine: { show: false } },
+    yAxis: {
+      type: 'value',
+      position: 'right',
+      scale: true,
+      axisLabel: {
+        color: '#8b949e',
+        fontSize: 10,
+        formatter: cfg.yAxis.formatter ? cfg.yAxis.formatter : undefined
+      },
+      splitLine: { lineStyle: { color: '#21262d' } }
+    },
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
+    series: series
+  }, true);
+}
+
+
+// 渲染所有指标窗口
+function renderAllIndicatorWindows() {
+  for (const indName of Object.keys(INDICATOR_WINDOWS)) {
+    renderIndicatorWindow(indName);
+  }
+}
+
+/* 加载K线 */
+// 全局保存最近一次成功加载 K 线时返回的中文名
+let currentStockName='';
+
+async function loadKline(limit){
+  const code=document.getElementById('stockCodeInput').value.trim();
+  const start=document.getElementById('startDateInput').value.trim();
+  const end=document.getElementById('endDateInput').value.trim();
+  if(!code)return toast('请输入股票代码','error');
+  currentCode=code;if(limit)currentLimit=limit;
+  // 换股票时重置所有指标状态
+  addedIndicators=[];
+  zigzagData=null;  // 重置 ZigZag 数据
+  chanData=null;    // 重置缠论数据
+  updateAddedList();
+  showLoading('加载K线数据...');
+  try{
+    let url=API+'/api/kline/'+encodeURIComponent(code)+'?limit='+currentLimit+'&adjust='+currentAdjust+'&source='+currentSource;
+    if(start)url+='&start_date='+start;
+    if(end)url+='&end_date='+end;
+    const json=await fetchJSON(url);
+    currentKlineData=json.data;currentSignals=[];
+    currentStockName=json.name||'';
+    document.getElementById('chartToolbar').style.display='flex';
+    sharedZoom={start:0,end:100};
+    // 隐藏所有副图窗口
+    ['chart-slope','chart-macd','chart-macd-atr','chart-rsi','chart-kdj','chart-vol','chart-rsrs','chart-yz-volatility'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
+    // 销毁所有图表并重新初始化，避免事件监听器堆积导致缩放卡死
+    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
+    chartsInitialized=false;
+    initCharts();
+    renderKline(currentKlineData,currentStockName||code);
+    renderVolume(currentKlineData);
+    // 用实际数据日期回填输入框（仅当用户未输入日期时）
+    if(currentKlineData.length){
+      const startInput=document.getElementById('startDateInput');
+      const endInput=document.getElementById('endDateInput');
+      if(!startInput.value.trim())startInput.value=currentKlineData[0].date;
+      if(!endInput.value.trim())endInput.value=currentKlineData[currentKlineData.length-1].date;
+    }
+    toast((json.name||code)+' K线加载成功 ('+currentKlineData.length+'条)','success');
+  }catch(e){toast(e.message,'error');}finally{hideLoading();}
+}
+
+function setAdjust(btn,adjust){document.querySelectorAll('.period-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');currentAdjust=adjust;loadKline();}
+
+/* 数据源切换：离线CSV / 通达信vipdoc */
+function switchDataSource(src){
+  currentSource=src;
+  const csvBtn=document.getElementById('ds-csv-btn');
+  const tdxBtn=document.getElementById('ds-tdx-btn');
+  const cfg=document.getElementById('tdx-config-block');
+  const title=document.getElementById('data-load-title');
+  if(csvBtn)csvBtn.classList.toggle('active',src==='csv');
+  if(tdxBtn)tdxBtn.classList.toggle('active',src==='tdx');
+  if(cfg)cfg.style.display=(src==='tdx')?'block':'none';
+  if(title)title.textContent=(src==='tdx')?'通达信数据加载':'离线数据加载';
+  // 切换源时清空当前K线，避免误读
+  currentKlineData=[];
+  // 通达信标签：确保目录配置已拉取
+  if(src==='tdx'){ fillTdxRootIfEmpty(); }
+}
+
+async function fillTdxRootIfEmpty(){
+  const inp=document.getElementById('tdxRootInput');
+  if(!inp)return;
+  if(inp.value.trim())return;
+  try{
+    const j=await fetchJSON(API+'/api/tdx/config');
+    if(j&&j.vipdoc_root)inp.value=j.vipdoc_root;
+  }catch(e){/* 忽略：使用默认值 */}
+}
+
+async function applyTdxRoot(){
+  const inp=document.getElementById('tdxRootInput');
+  const status=document.getElementById('tdxConfigStatus');
+  if(!inp)return;
+  const root=inp.value.trim();
+  if(!root){toast('请填写 vipdoc 根目录','error');return;}
+  showLoading('正在应用并扫描 vipdoc...');
+  try{
+    const j=await fetchJSON(API+'/api/tdx/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({root})});
+    if(j&&j.ok){
+      if(status)status.innerHTML='<span style="color:var(--green)">✓ 已配置</span> 目录：'+j.vipdoc_root+'<br>可用股票：'+(j.stocks||0)+' 只（市场：'+(j.markets||[]).join(',')+'）';
+      toast('通达信数据源配置成功（'+j.stocks+' 只）','success');
+    }else{
+      if(status)status.innerHTML='<span style="color:var(--red)">✗ 配置失败</span>';
+      toast('配置失败','error');
+    }
+  }catch(e){
+    if(status)status.innerHTML='<span style="color:var(--red)">✗ '+e.message+'</span>';
+    toast('配置失败: '+e.message,'error');
+  }finally{hideLoading();}
+}
+
+async function testTdxRoot(){
+  const inp=document.getElementById('tdxRootInput');
+  const status=document.getElementById('tdxConfigStatus');
+  if(!inp)return;
+  const root=inp.value.trim();
+  if(!root){toast('请填写 vipdoc 根目录','error');return;}
+  showLoading('正在测试连接...');
+  try{
+    const j=await fetchJSON(API+'/api/tdx/stocks?root='+encodeURIComponent(root));
+    if(status)status.innerHTML='<span style="color:var(--green)">✓ 连接成功</span> 可用股票：'+(j.count||0)+' 只<br>示例：'+((j.sample||[]).slice(0,8).join(', ')||'无');
+    toast('连接成功：'+j.count+' 只股票','success');
+  }catch(e){
+    if(status)status.innerHTML='<span style="color:var(--red)">✗ '+e.message+'</span>';
+    toast('连接失败: '+e.message,'error');
+  }finally{hideLoading();}
+}
+
+
+/* 指标选择/添加 */
+let selectedIndicator=null;
+function selectIndicator(name){
+  // 只操作独立指标的 params-area（跳过群组内的 inline-params）
+  document.querySelectorAll('.params-area:not(.inline-params)').forEach(el=>el.classList.remove('visible'));
+  document.querySelectorAll('.indicator-item').forEach(el=>el.classList.remove('active'));
+  if(selectedIndicator===name){selectedIndicator=null;return;}
+  selectedIndicator=name;
+  document.getElementById('ind-'+name).classList.add('active');
+  document.getElementById('params-'+name).classList.add('visible');
+}
+
+// 群组展开/折叠
+function toggleGroup(name){
+  const group=document.getElementById('group-'+name);
+  if(!group)return;
+  group.classList.toggle('expanded');
+}
+
+// 均线类子指标选择
+let _selectedSub=null;
+function selectSubIndicator(type){
+  // 取消前一个选中
+  if(_selectedSub){
+    const prev=document.getElementById('sub-'+_selectedSub);
+    if(prev)prev.classList.remove('active');
+    const prevParams=document.getElementById('params-'+_selectedSub);
+    if(prevParams)prevParams.classList.remove('visible');
+  }
+  _selectedSub=type;
+  const el=document.getElementById('sub-'+type);
+  if(el)el.classList.add('active');
+  const radio=document.getElementById('radio-'+type);
+  if(radio)radio.checked=true;
+  const params=document.getElementById('params-'+type);
+  if(params)params.classList.add('visible');
+}
+
+function onSlopeMaTypeChange(){
+  const radio=document.querySelector('input[name="slope-ma"]:checked');
+  const showBeta=radio && (radio.value==='IIR' || radio.value==='ONE_EURO');
+  document.getElementById('slope-beta-row').style.display=showBeta?'block':'none';
+  const showPhase=radio && radio.value==='JMA';
+  document.getElementById('slope-phase-row').style.display=showPhase?'block':'none';
+}
+
+function onMacdMaTypeChange(){
+  const radio=document.querySelector('input[name="macd-ma"]:checked');
+  const showBeta=radio && radio.value==='ONE_EURO';
+  document.getElementById('macd-beta-row').style.display=showBeta?'block':'none';
+  const showPhase=radio && radio.value==='JMA';
+  document.getElementById('macd-phase-row').style.display=showPhase?'block':'none';
+}
+
+function getParams(name){
+  const p={};
+  if(name==='MA')p.periods=document.getElementById('param-MA-periods').value.split(',').map(Number).filter(Boolean);
+  else if(name==='EMA')p.periods=document.getElementById('param-EMA-periods').value.split(',').map(Number).filter(Boolean);
+  else if(name==='IIR'){
+    p.periods=document.getElementById('param-IIR-periods').value.split(',').map(Number).filter(Boolean);
+    p.beta=parseFloat(document.getElementById('param-IIR-beta').value);
+  }
+  else if(name==='ONE_EURO'){
+    p.periods=document.getElementById('param-ONE_EURO-periods').value.split(',').map(Number).filter(Boolean);
+    p.beta=parseFloat(document.getElementById('param-ONE_EURO-beta').value);
+  }
+  else if(name==='JMA'){
+    p.periods=document.getElementById('param-JMA-periods').value.split(',').map(Number).filter(Boolean);
+    p.phase=parseInt(document.getElementById('param-JMA-phase').value);
+  }
+  else if(name==='MACD'){
+    p.fast=+document.getElementById('param-MACD-fast').value;
+    p.slow=+document.getElementById('param-MACD-slow').value;
+    p.signal=+document.getElementById('param-MACD-signal').value;
+    // 读取均线类型 radio
+    const maRadio=document.querySelector('input[name="macd-ma"]:checked');
+    p.ma_type=maRadio?maRadio.value:'EMA';
+    // 读取 ATR 归一化 checkbox
+    p.atr_norm=document.getElementById('param-MACD-atr_norm').checked;
+    // 读取 beta（OneEuro）和 phase（JMA）
+    if(p.ma_type==='ONE_EURO')p.beta=parseFloat(document.getElementById('param-MACD-beta').value);
+    if(p.ma_type==='JMA')p.phase=parseInt(document.getElementById('param-MACD-phase').value);
+  }
+  else if(name==='MA_SLOPE'){
+    p.periods=document.getElementById('param-MA_SLOPE-periods').value.split(',').map(Number).filter(Boolean);
+    const slopeRadio=document.querySelector('input[name="slope-ma"]:checked');
+    p.ma_type=slopeRadio?slopeRadio.value:'MA';
+    p.beta=parseFloat(document.getElementById('param-MA_SLOPE-beta').value);
+    if(p.ma_type==='JMA')p.phase=parseInt(document.getElementById('param-MA_SLOPE-phase').value);
+  }
+  else if(name==='RSI')p.periods=document.getElementById('param-RSI-periods').value.split(',').map(Number).filter(Boolean);
+  else if(name==='BOLL'){p.period=+document.getElementById('param-BOLL-period').value;p.std_dev=+document.getElementById('param-BOLL-std_dev').value;}
+  else if(name==='KDJ')p.period=+document.getElementById('param-KDJ-period').value;
+  else if(name==='VOL')p.periods=document.getElementById('param-VOL-periods').value.split(',').map(Number).filter(Boolean);
+  else if(name==='RSRS'){p.N=+document.getElementById('param-RSRS-N').value;p.M=+document.getElementById('param-RSRS-M').value;}
+  else if(name==='YZ_VOLATILITY'){
+    p.window=parseInt(document.getElementById('param-YZ_VOLATILITY-window').value);
+    p.annualize=document.getElementById('param-YZ_VOLATILITY-annualize').checked;
+  }
+  else if(name==='ZIGZAG'){
+    p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
+    p.deviation=parseFloat(document.getElementById('param-ZIGZAG-deviation').value)||5;
+    p.backstep=parseInt(document.getElementById('param-ZIGZAG-backstep').value)||3;
+  }
+  else if(name==='CHAN'){
+    p.bi_min_bars=parseInt(document.getElementById('param-CHAN-bi_min_bars').value)||5;
+    p.zhongshu_min_bi=parseInt(document.getElementById('param-CHAN-zhongshu_min_bi').value)||3;
+    p.show_signals=document.getElementById('param-CHAN-show_signals').checked;
+    p.zs_mode=document.getElementById('param-CHAN-zs_mode').value||'peak';
+  }
+  return p;
+}
+
+async function addIndicator(name){
+  if(!currentCode)return toast('请先加载K线数据','error');
+  const params=getParams(name);
+  const key=name+JSON.stringify(params);
+
+  // ZigZag 指标特殊处理（叠加在K线图上，用折线连接转折点）
+  if(name==='ZIGZAG'){
+    showLoading('计算 ZigZag 指标...');
+    try{
+      const start=document.getElementById('startDateInput').value.trim();
+      const end=document.getElementById('endDateInput').value.trim();
+      const json=await fetchJSON(API+'/api/indicator',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          code:currentCode,
+          indicator:name,
+          params:params,
+          start_date:start||null,
+          end_date:end||null,
+          limit:currentLimit,
+          adjust:currentAdjust,
+          source:currentSource
+        })
+      });
+      zigzagData=json.data;  // 保存 ZigZag 数据
+      // 把 ZigZag 加入 addedIndicators，这样"已显示指标"列表里能看到它
+      const key='ZIGZAG';
+      const existingIdx=addedIndicators.findIndex(i=>i.key===key);
+      if(existingIdx!==-1)addedIndicators.splice(existingIdx,1);
+      addedIndicators.push({name:'ZIGZAG',params,data:json.data,key});
+      updateAddedList();
+      renderKline(currentKlineData);  // 重新渲染K线图（会包含 ZigZag 线段）
+      toast('ZigZag 指标已添加','success');
+    }catch(e){toast(e.message,'error');}finally{hideLoading();}
+    return;  // 重要：不执行后面的通用逻辑
+  }
+
+  // 缠论指标特殊处理（叠加在K线图上：笔 + 线段 + 中枢 + 买卖点）
+  if(name==='CHAN'){
+    showLoading('计算缠论指标...');
+    try{
+      // 缠论在「全量数据（股票第一根K线起）」上计算，后端算完再按
+      // 当前可见窗口(start/end/limit)切片返回。这里把与K线图完全一致的
+      // 窗口参数传给后端，保证返回的日期与K线蜡烛一一对齐。
+      const start=document.getElementById('startDateInput').value.trim();
+      const end=document.getElementById('endDateInput').value.trim();
+      const json=await fetchJSON(API+'/api/indicator',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          code:currentCode,
+          indicator:name,
+          params:params,
+          start_date:start||null,
+          end_date:end||null,
+          limit:currentLimit,
+          adjust:currentAdjust,
+          source:currentSource
+        })
+      });
+      chanData=json.data;  // 保存缠论数据
+      chanZsMode=(params&&params.zs_mode)||'peak';  // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
+      const key='CHAN';
+      const existingIdx=addedIndicators.findIndex(i=>i.key===key);
+      if(existingIdx!==-1)addedIndicators.splice(existingIdx,1);
+      addedIndicators.push({name:'CHAN',params,data:json.data,key});
+      updateAddedList();
+      renderKline(currentKlineData);  // 重新渲染K线图（会包含缠论线段/中枢/买卖点）
+      toast('缠论指标已添加','success');
+    }catch(e){toast(e.message,'error');}finally{hideLoading();}
+    return;  // 重要：不执行后面的通用逻辑
+  }
+
+  // 如果同类型指标已存在，先删除旧指标（支持改参数后重新计算）
+  const existingIdx=addedIndicators.findIndex(i=>i.name===name);
+  if(existingIdx!==-1){
+    addedIndicators.splice(existingIdx,1);
+    updateAddedList();
+    // 删除后重新渲染（清空旧的均线）
+    if(VOL_OVERLAY_INDICATORS.includes(name)){
+      renderVolume(currentKlineData);
+    } else if(OVERLAY_INDICATORS.includes(name)){
+      renderKlineOverlay();
+    }
+  }
+
+  if(addedIndicators.find(i=>i.key===key))return toast('该指标已添加','error');
+  showLoading('计算'+name+'指标...');
+  try{
+    const start=document.getElementById('startDateInput').value.trim();
+    const end=document.getElementById('endDateInput').value.trim();
+    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:name,params,start_date:start||null,end_date:end||null,limit:currentLimit,adjust:currentAdjust,source:currentSource})});
+    const ind={name,params,data:json.data,key};
+    addedIndicators.push(ind);
+    updateAddedList();
+
+    // 根据指标类型选择渲染方式
+    if(OVERLAY_INDICATORS.includes(name)) {
+      // 叠加到K线图
+      renderKlineOverlay();
+    } else if(VOL_OVERLAY_INDICATORS.includes(name)) {
+      // 叠加到成交量图
+      renderVolume(currentKlineData);
+    } else if(INDICATOR_WINDOWS[name]) {
+      // 独立窗口
+      renderIndicatorWindow(name);
+    }
+
+    toast(name+'指标已添加','success');
+  }catch(e){toast(e.message,'error');}finally{hideLoading();}
+}
+
+async function refreshIndicator(ind){
+  const start=document.getElementById('startDateInput').value.trim();
+  const end=document.getElementById('endDateInput').value.trim();
+  try{
+    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:ind.name,params:ind.params,start_date:start||null,end_date:end||null,limit:currentLimit,adjust:currentAdjust,source:currentSource})});
+    ind.data=json.data;
+  }catch(e){console.warn('刷新指标失败',e);}
+}
+
+function removeIndicator(key){
+  const removed = addedIndicators.find(i => i.key === key);
+  addedIndicators=addedIndicators.filter(i=>i.key!==key);
+  updateAddedList();
+
+  // 处理 ZigZag 指标删除
+  if(removed && removed.name==='ZIGZAG'){
+    zigzagData=null;  // 清空 ZigZag 数据
+    renderKline(currentKlineData);  // 重新渲染K线图（不再包含 ZigZag）
+    return;
+  }
+  // 处理缠论指标删除
+  if(removed && removed.name==='CHAN'){
+    chanData=null;  // 清空缠论数据
+    renderKline(currentKlineData);  // 重新渲染K线图（不再包含缠论）
+    return;
+  }
+
+  // 根据删除的指标类型选择渲染方式
+  if(removed && OVERLAY_INDICATORS.includes(removed.name)) {
+    renderKlineOverlay();
+  } else if(removed && VOL_OVERLAY_INDICATORS.includes(removed.name)) {
+    renderVolume(currentKlineData);
+  } else {
+    // 独立窗口指标，调用对应的渲染函数
+    renderAllIndicatorWindows();
+  }
+}
+
+function formatIndicatorParams(ind){
+  const {name,params}=ind;
+  if(name==='MA_SLOPE'){
+    const mt=params.ma_type||'MA';
+    const ps=params.periods?params.periods.join(','):'';
+    let s=mt+'('+ps+')';
+    if((mt==='IIR'||mt==='ONE_EURO')&&params.beta!==undefined)s+=' β='+params.beta;
+    return name+' '+s;
+  }
+  if(name==='JMA'){
+    const ps=params.periods?params.periods.join(','):'';
+    let s='('+ps+')';
+    if(params.phase!==undefined&&params.phase!==0)s+=' phase='+params.phase;
+    return name+' '+s;
+  }
+  if(name==='MACD'){
+    let s=params.fast+','+params.slow+','+params.signal;
+    if(params.ma_type)s+=','+params.ma_type;
+    if(params.atr_norm)s+=',atr';
+    return name+'('+s+')';
+  }
+  if(params.periods)return name+'(P'+params.periods.join(',')+')';
+  if(params.period)return name+'(P'+params.period+')';
+  return name+' '+JSON.stringify(params);
+}
+
+function updateAddedList(){
+  const c=document.getElementById('addedIndicators');
+  if(addedIndicators.length===0){c.innerHTML='<span style="font-size:12px;color:var(--text-muted)">暂无</span>';return;}
+  c.innerHTML=addedIndicators.map((ind,idx)=>'<div class="added-tag"><span>'+formatIndicatorParams(ind)+'</span><span class="remove-btn" data-idx="'+idx+'">x</span></div>').join('');
+  c.querySelectorAll('.remove-btn').forEach(btn=>{btn.addEventListener('click',()=>{
+    const idx=parseInt(btn.getAttribute('data-idx'),10);
+    if(!isNaN(idx)&&addedIndicators[idx]){
+      const removed = addedIndicators[idx];
+      addedIndicators.splice(idx,1);
+      updateAddedList();
+      // 处理 ZigZag 删除（叠加在K线上，需要清空 zigzagData 并重新渲染）
+      if(removed.name==='ZIGZAG'){
+        zigzagData=null;
+        renderKline(currentKlineData);
+        return;
+      }
+      // 处理缠论删除
+      if(removed.name==='CHAN'){
+        chanData=null;
+        renderKline(currentKlineData);
+        return;
+      }
+      // 根据删除的指标类型选择渲染方式
+      if(OVERLAY_INDICATORS.includes(removed.name)) {
+        renderKlineOverlay();
+      } else if(VOL_OVERLAY_INDICATORS.includes(removed.name)) {
+        renderVolume(currentKlineData);
+      } else {
+        renderAllIndicatorWindows();
+      }
+    }
+  });});
+}
+
+/* 渲染K线 */
+function renderKline(data,code,signals){
+  if(!data||!data.length)return;
+  const last=data[data.length-1],prev=data[data.length-2]||last;
+  const pct=last.pctChg!=null?last.pctChg:((last.close-prev.close)/prev.close*100);
+  const isUp=pct>=0;
+  // 标题：优先中文名（全局 currentStockName），无则回退 code
+  const _title=currentStockName||currentCode;
+  document.getElementById('stockTitle').textContent=_title;
+  // 副标题：股票代码（小灰字），仅当标题与代码不同时才显示，避免重复
+  let _subEl=document.getElementById('stockCode');
+  if(!_subEl){
+    _subEl=document.createElement('span');
+    _subEl.id='stockCode';
+    _subEl.style.cssText='margin-left:8px;font-size:12px;color:#8b949e;font-weight:400;';
+    document.getElementById('stockTitle').parentNode.insertBefore(_subEl, document.getElementById('stockTitle').nextSibling);
+  }
+  _subEl.textContent=_title===currentCode?'':currentCode;
+  // 价格统一 2 位小数
+  document.getElementById('stockPrice').textContent=Number(last.close).toFixed(2);
+  document.getElementById('stockPrice').style.color=isUp?'#f85149':'#3fb950';
+  document.getElementById('stockChange').textContent=(isUp?'+':'')+pct.toFixed(2)+'%';
+  document.getElementById('stockChange').style.color=isUp?'#f85149':'#3fb950';
+  const dates=data.map(d=>d.date);
+  // 涨停紫色、跌停青色，普通涨跌沿用全局红绿色
+  const ohlc=data.map((d,i)=>{
+    const val=[d.open,d.close,d.low,d.high];
+    const prev=i>0?data[i-1].close:d.close;
+    const limitUp=Math.round(prev*1.1*100)/100;
+    const limitDown=Math.round(prev*0.9*100)/100;
+    if(Math.abs(d.high-limitUp)<0.005)
+      return{value:val,itemStyle:{color:'#bc8cff',color0:'#bc8cff',borderColor:'#a855f7',borderColor0:'#a855f7'}};
+    if(Math.abs(d.low-limitDown)<0.005)
+      return{value:val,itemStyle:{color:'#22d3ee',color0:'#22d3ee',borderColor:'#06b6d4',borderColor0:'#06b6d4'}};
+    return val;
+  });
+  const buySig=new Set(),sellSig=new Set();
+  if(signals&&signals.length>0)signals.forEach(s=>{if(s.signal===1)buySig.add(s.date);if(s.signal===-1)sellSig.add(s.date);});
+  const d2i={};dates.forEach((d,i)=>d2i[d]=i);
+  const buyM=[],sellM=[];
+  buySig.forEach(ds=>{const si=d2i[ds];if(si==null)return;const ei=si;if(ei>=data.length)return;buyM.push([dates[ei],data[ei].high*1.015]);});
+  sellSig.forEach(ds=>{const si=d2i[ds];if(si==null)return;const ei=si;if(ei>=data.length)return;sellM.push([dates[ei],data[ei].low*0.985]);});
+  const ov=buildOverlay(data);
+  // 用户手动标注（圆形标记，红色买入、绿色卖出）
+  const userBuy=[],userSell=[];
+  if(userLabels&&userLabels.length)userLabels.forEach(lb=>{
+    const di=d2i[lb.date];if(di===undefined)return;
+    if(lb.type==='close_buy'||lb.type==='open_buy')userBuy.push([dates[di],data[di].high*1.02]);
+    else userSell.push([dates[di],data[di].low*0.98]);
+  });
+  chartKline.setOption({
+    backgroundColor:'#0d1117',animation:false,
+    tooltip:{
+      trigger:'axis',
+      axisPointer:{type:'cross'},
+      backgroundColor:'#161b22',
+      borderColor:'#30363d',
+      textStyle:{color:'#e6edf3',fontSize:12},
+      // K线 4 个价（开/收/低/高）+ 叠加的均线类指标（统一 2 位小数）
+      formatter:function(params){
+        if(!params || !Array.isArray(params) || !params.length)return '';
+        const xs=params[0].axisValue;
+        const cdl=params.find(p=>p.seriesType==='candlestick');
+        let html='<div style="margin-bottom:4px;color:#8b949e;">'+xs+'</div>';
+        if(cdl && cdl.dataIndex!==undefined){
+          const d=currentKlineData[cdl.dataIndex];
+          if(d){
+            html+='<div>开 <span style="float:right;margin-left:18px;">'+Number(d.open).toFixed(2)+'</span></div>'
+              +'<div>收 <span style="float:right;margin-left:18px;color:'+(d.close>=d.open?'#f85149':'#3fb950')+';">'+Number(d.close).toFixed(2)+'</span></div>'
+              +'<div>低 <span style="float:right;margin-left:18px;">'+Number(d.low).toFixed(2)+'</span></div>'
+              +'<div>高 <span style="float:right;margin-left:18px;">'+Number(d.high).toFixed(2)+'</span></div>';
+          }
+        }
+        // 叠加到 K 线的均线类指标（OV 列表中的 line）
+        for(const p of params){
+          if(p.seriesType!=='line'||p.data==null)continue;
+          const v=Number(p.data).toFixed(2);
+          const color=p.color||'#8b949e';
+          html+='<div><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+color+';margin-right:6px;vertical-align:middle;"></span>'+p.seriesName+' <span style="float:right;margin-left:18px;">'+v+'</span></div>';
+        }
+        return html;
+      }
+    },
+    legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:ov.map(s=>s.name)},
+    grid:{left:'60px',right:'60px',top:'12px',bottom:'48px'},
+    xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{show:false}},
+    yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
+    dataZoom:makeDataZoom(),
+    series:[
+      {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'}},
+      ...ov,
+      ...(buyM.length?[{name:'买入',type:'scatter',symbol:'triangle',symbolSize:12,data:buyM,itemStyle:{color:'#f85149'},tooltip:{formatter:p=>'买入信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
+      ...(sellM.length?[{name:'卖出',type:'scatter',symbol:'triangle',symbolRotate:180,data:sellM,itemStyle:{color:'#3fb950'},tooltip:{formatter:p=>'卖出信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
+      ...(userBuy.length?[{name:'手动买点',type:'scatter',symbol:'circle',symbolSize:10,data:userBuy,itemStyle:{color:'#f85149',borderColor:'#fff',borderWidth:2},tooltip:{formatter:p=>'📈 手动买点<br/>'+p.value[0]}}]:[]),
+      ...(userSell.length?[{name:'手动卖点',type:'scatter',symbol:'circle',symbolSize:10,data:userSell,itemStyle:{color:'#3fb950',borderColor:'#fff',borderWidth:2},tooltip:{formatter:p=>'📉 手动卖点<br/>'+p.value[0]}}]:[]),
+      ...(zigzagData&&zigzagData.length?[function(){
+        // 构建ZigZag数据点
+        const zigzagMap={};
+        zigzagData.forEach(d=>{
+          if(d.zigzag!==null){
+            zigzagMap[d.date]=d.zigzag;
+          }
+        });
+
+        // 只取当前显示的日期范围内的ZigZag点
+        const zigzagLineData=dates.map((date,i)=>{
+          if(zigzagMap[date]!==undefined){
+            return [date, zigzagMap[date]];
+          }
+          return null;
+        }).filter(Boolean);
+
+        if(zigzagLineData.length<2)return [];
+
+        return {
+          name:'ZigZag',
+          type:'line',
+          data:zigzagLineData,
+          symbol:'none',
+          lineStyle:{color:'#ff9800',width:2,type:'solid'},
+          connectNulls:false,
+          tooltip:{show:false}
+        };
+      }()]:[]),
+      // ── 缠论：线段 + 中枢 + 买卖点 ──
+      ...(chanData&&chanData.length?(function(){
+        // 1) 线段转折点
+        const chanMap={};      // date -> 笔(bi)价格
+        const segMap={};       // date -> 线段(seg)价格
+        const zhStart={};      // 中枢id -> {date,low,high}（起点，low/high 取自 slow/shigh）
+        const zhEnd={};        // 中枢id -> {date,low,high}（终点，low/high 取自 elow/ehigh）
+        const signalMap={};    // date -> 买卖点代码
+        chanData.forEach(d=>{
+          if(d.chan_line!==null) chanMap[d.date]=d.chan_line;
+          if(d.seg_line!==null && d.seg_line!==undefined) segMap[d.date]=d.seg_line;
+          if(d.zhongshu_sid!=null && d.zhongshu_sid!==undefined){
+            // 正统[ZD,ZG]用 slow/shigh；震荡带[DD,GG]用 plow/phigh
+            const lo = chanZsMode==='strict'? d.zhongshu_slow : d.zhongshu_plow;
+            const hi = chanZsMode==='strict'? d.zhongshu_shigh : d.zhongshu_phigh;
+            zhStart[d.zhongshu_sid]={date:d.date, low:lo, high:hi};
+          }
+          if(d.zhongshu_eid!=null && d.zhongshu_eid!==undefined){
+            const lo = chanZsMode==='strict'? d.zhongshu_elow : d.zhongshu_plow;
+            const hi = chanZsMode==='strict'? d.zhongshu_ehigh : d.zhongshu_phigh;
+            zhEnd[d.zhongshu_eid]={date:d.date, low:lo, high:hi};
+          }
+          if(d.signal!==null) signalMap[d.date]=d.signal;
+        });
+        const chanLineData=dates.map(date=>{
+          if(chanMap[date]!==undefined) return [date, chanMap[date]];
+          return null;
+        }).filter(Boolean);
+        const segLineData=dates.map(date=>{
+          if(segMap[date]!==undefined) return [date, segMap[date]];
+          return null;
+        }).filter(Boolean);
+        // 笔/线段/中枢/买卖点 任一存在就渲染（不再因"笔<2点"而整体跳过）
+        if(!chanLineData.length && !segLineData.length && !Object.keys(zhStart).length && !Object.keys(zhEnd).length && !Object.keys(signalMap).length) return [];
+
+        // 2) 中枢矩形：按 id 分组（中枢在时间里会重叠/交错，位置配对必错；
+        //    被截断到可见区外的端点 clamp 到图表左右边缘）
+        const firstDate=dates[0], lastDate=dates[dates.length-1];
+        const zhIds=new Set([...Object.keys(zhStart), ...Object.keys(zhEnd)]);
+        const zhAreas=[];
+        zhIds.forEach(id=>{
+          const st=zhStart[id], en=zhEnd[id];
+          const low  = st? st.low  : (en? en.low  : null);
+          const high = st? st.high : (en? en.high : null);
+          if(low==null || high==null || low>=high) return;   // 跳过缺端点或退化(零高度)中枢
+          const sDate = st? st.date : firstDate;
+          const eDate = en? en.date : lastDate;
+          zhAreas.push([{xAxis:sDate,yAxis:low},{xAxis:eDate,yAxis:high}]);
+        });
+
+        // 3) 买卖点：用K线收盘价定位标记，并用中文文字单独标识买/卖点类型
+        //    区分严格买卖点(一买/二买/三买)与"类"买卖点(类一买/类二买…)
+        const BS_TEXT={1:'一买',4:'类一买',2:'二买',5:'类二买',3:'三买','-1':'一卖','-4':'类一卖','-2':'二卖','-5':'类二卖','-3':'三卖'};
+        const closeMap={};
+        data.forEach(d=>{ closeMap[d.date]=d.close; });
+        const buyData=[], sellData=[];
+        Object.keys(signalMap).forEach(date=>{
+          const code=signalMap[date];
+          const price=chanMap[date]!==undefined?chanMap[date]:(closeMap[date]!==undefined?closeMap[date]:null);
+          if(price===null) return;
+          const isBuy=code>0;
+          const text=BS_TEXT[code]||(isBuy?'买':'卖');
+          const color=isBuy?'#f85149':'#3fb950';
+          const item={
+            value:[date, price],
+            // 单独的文字标识：带底色气泡，买点朝上方、卖点朝下方，避免与图形重叠难辨
+            label:{
+              show:true,
+              formatter:text,
+              position:isBuy?'top':'bottom',
+              color:color,
+              backgroundColor:'rgba(8,10,18,0.78)',
+              padding:[2,4],
+              borderRadius:3,
+              fontSize:11,
+              fontWeight:'bold'
+            }
+          };
+          if(isBuy){            // 买点（红色：看涨/做多）
+            // 一买=三角, 类一买=针(pin), 二买=圆, 类二买=方, 三买=菱形
+            item.symbol = code===1?'triangle':(code===4?'pin':(code===2?'circle':(code===5?'rect':'diamond')));
+            item.itemStyle={color:'#f85149'};
+            item.symbolSize=12;
+            buyData.push(item);
+          }else{                 // 卖点（绿色：看跌/做空）
+            item.symbol = code===-1?'triangle':(code===-4?'pin':(code===-2?'circle':(code===-5?'rect':'diamond')));
+            item.itemStyle={color:'#3fb950'};
+            item.symbolSize=12;
+            if(item.symbol==='triangle'||item.symbol==='pin') item.symbolRotate=180;
+            sellData.push(item);
+          }
+        });
+
+        // 4) 笔转折点标注：把每一笔的高低转折点用「买区 / 卖区」文字标出，
+        //    让"明显的买点"(下跌后的低点)一眼可见；与缠论严格买卖点(一买/二买…)区分。
+        //    排除已被缠论买卖点占用的日期，避免两种文字重叠。
+        const turnPts = Object.keys(chanMap)
+          .filter(d=>signalMap[d]===undefined)
+          .sort((a,b)=>dates.indexOf(a)-dates.indexOf(b))
+          .map(d=>[d, chanMap[d]]);
+        const isPeak = (j)=>{
+          const p=turnPts[j][1];
+          const prev = j>0?turnPts[j-1][1]:null;
+          const next = j<turnPts.length-1?turnPts[j+1][1]:null;
+          if(prev!==null && next!==null) return (p<prev && p<next)?'low':(p>prev && p>next?'high':null);
+          if(prev!==null) return p<prev?'low':(p>prev?'high':null);
+          if(next!==null) return p<next?'low':(p>next?'high':null);
+          return null;
+        };
+        const turnData=[];
+        for(let j=0;j<turnPts.length;j++){
+          const kind=isPeak(j);
+          if(!kind) continue;
+          const [d,p]=turnPts[j];
+          const isLow = kind==='low';
+          turnData.push({
+            value:[d,p],
+            symbol:'circle', symbolSize:6,
+            itemStyle:{color:'#8b949e'},
+            label:{
+              show:true,
+              formatter:isLow?'买区':'卖区',
+              position:isLow?'bottom':'top',
+              color:isLow?'#f85149':'#3fb950',
+              backgroundColor:'rgba(8,10,18,0.6)',
+              padding:[1,3], borderRadius:2, fontSize:10, fontWeight:'bold'
+            }
+          });
+        }
+
+        const series=[];
+        // 3.1) 笔(bi)：金色折线（与线段区分颜色）
+        if(chanLineData.length>=2) series.push({
+          name:'缠论笔',
+          type:'line',
+          data:chanLineData,
+          symbol:'none',
+          lineStyle:{color:'#e3b341',width:1.5,type:'solid'},
+          connectNulls:false,
+          tooltip:{show:false},
+          // 中枢矩形（半透明紫色）挂在笔这条线上
+          markArea: zhAreas.length?{
+            silent:true,
+            itemStyle:{color:'rgba(188,140,255,0.18)',borderColor:'rgba(188,140,255,0.55)',borderWidth:1},
+            data:zhAreas
+          }:undefined
+        });
+        // 3.2) 线段(seg)：蓝色粗折线（更高级别，与笔区分）
+        if(segLineData.length>=2) series.push({
+          name:'缠论线段',
+          type:'line',
+          data:segLineData,
+          symbol:'none',
+          lineStyle:{color:'#58a6ff',width:2.5,type:'solid'},
+          connectNulls:false,
+          tooltip:{show:false},
+          z:4
+        });
+        if(turnData.length) series.push({name:'笔转折点',type:'scatter',data:turnData,z:5,silent:true,tooltip:{show:false},labelLayout:{hideOverlap:true}});
+        // 缠论买卖点文字始终显示（不隐藏），优先于"买区/卖区"，保证每个买卖点都清晰可见
+        if(buyData.length) series.push({name:'缠论买点',type:'scatter',data:buyData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论买点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
+        if(sellData.length) series.push({name:'缠论卖点',type:'scatter',data:sellData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论卖点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
+        return series;
+      }()):[])
+    ]
+  },{replaceMerge:['series','legend']});
+}
+
+function buildOverlay(klineData){
+  const dates=klineData.map(d=>d.date);
+  const series=[];
+  const colors=['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
+  let ci=0;
+  for(const ind of addedIndicators){
+    if(!['MA','EMA','BOLL','IIR','ONE_EURO','JMA'].includes(ind.name))continue;
+    const m={};for(const row of ind.data)m[row.date]=row;
+    // 收集所有非空 key（不依赖 ind.data[0]，避免空行导致丢失列）
+    const keys=new Set();
+    for(const row of ind.data){
+      for(const k of Object.keys(row||{})){
+        if(k!=='date'&&k!=='close')keys.add(k);
+      }
+    }
+    for(const key of keys){
+      const vals=dates.map(d=>m[d]?m[d][key]??null:null);
+      series.push({name:key,type:'line',data:vals,smooth:false,symbol:'none',lineStyle:{width:1.5,color:colors[ci%colors.length]},itemStyle:{color:colors[ci%colors.length]},z:10});
+      ci++;
+    }
+  }
+  return series;
+}
+
+function renderKlineOverlay(){if(currentKlineData.length)renderKline(currentKlineData,currentStockName||currentCode,currentSignals);}
+
+function renderVolume(data){
+  const dates=data.map(d=>d.date);
+  const vols=data.map(d=>({value:d.volume,itemStyle:{color:d.close>=d.open?'#f85149':'#3fb950'}}));
+
+  const series=[{type:'bar',data:vols,name:'成交量',barWidth:'95%'}];
+
+  // 放量箭头：当日成交量 >= 前一日 1.4 倍时，在成交量柱顶部标记三角形箭头
+  const surgeFlags=data.map((d,i)=>{
+    if(i===0||!d.volume||!data[i-1].volume)return null;
+    if(d.volume>=data[i-1].volume*1.4)
+      return {value:d.volume,itemStyle:{color:d.close>=d.open?'#f85149':'#3fb950'}};
+    return null;
+  });
+  series.push({
+    name:'放量(1.4x)',type:'scatter',data:surgeFlags,
+    symbol:'triangle',symbolSize:14,symbolRotate:180,
+    symbolOffset:[0,'-70%'],zlevel:1,silent:true,
+    tooltip:{trigger:'item',formatter:p=>p.value>=1e8?(p.value/1e8).toFixed(1)+'亿':p.value>=1e4?(p.value/1e4).toFixed(0)+'万':p.value}
+  });
+
+  // 叠加VOL均线：只取 VOL_MA* 开头的 key
+  const volIndicators=addedIndicators.filter(i=>i.name==='VOL');
+  if(volIndicators.length>0){
+    const VOL_MA_COLORS=['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
+    let ci=0;
+    for(const ind of volIndicators){
+      if(!Array.isArray(ind.data)||ind.data.length===0)continue;
+      // 明确收集所有 VOL_MA 开头的 key（防漏/防多余）
+      const keys=Object.keys(ind.data[0]).filter(k=>k!=='date' && k!=='volume' && k.startsWith('VOL_MA'));
+      const dateMap={};
+      for(const row of ind.data)dateMap[row.date]=row;
+      for(const key of keys){
+        const vals=dates.map(d=>dateMap[d]?dateMap[d][key]??null:null);
+        series.push({
+          name:key,
+          type:'line',
+          data:vals,
+          smooth:false,
+          symbol:'none',
+          lineStyle:{width:1.5,color:VOL_MA_COLORS[ci%VOL_MA_COLORS.length]},
+          itemStyle:{color:VOL_MA_COLORS[ci%VOL_MA_COLORS.length]},
+          yAxisIndex:0
+        });
+        ci++;
+      }
+    }
+  }
+
+  chartVolume.clear();
+  chartVolume.setOption({
+    backgroundColor:'#0d1117',animation:false,
+    tooltip:{trigger:'axis',backgroundColor:'#161b22',borderColor:'#30363d',textStyle:{color:'#e6edf3',fontSize:11}},
+    legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:series.map(s=>s.name)},
+    grid:{left:'60px',right:'60px',top:series.length>1?'28px':'4px',bottom:'48px'},
+    xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:10},splitLine:{show:false}},
+    yAxis:{type:'value',position:'right',scale:true,axisLabel:{color:'#8b949e',fontSize:10,formatter:v=>v>=1e8?(v/1e8).toFixed(1)+'亿':v>=1e4?(v/1e4).toFixed(0)+'万':v},splitLine:{lineStyle:{color:'#21262d'}}},
+    dataZoom:[{type:'slider',xAxisIndex:0,start:sharedZoom.start,end:sharedZoom.end,show:false},{type:'inside',xAxisIndex:0}],
+    series
+  });
+}
+
+/* 策略条件 */
+function addCondition(side){const id=condIdCounter++;allConditions[side].push({id,type:'',params:{},side});renderConditions(side);}
+function removeCondition(id,side){allConditions[side]=allConditions[side].filter(c=>c.id!==id);renderConditions(side);}
+
+function renderConditions(side){
+  const container=document.getElementById(side==='buy'?'buyConditions':'sellConditions');
+  const conds=allConditions[side];
+  container.innerHTML=conds.map(c=>{
+    const opts=side==='buy'?
+      [['ma_cross_golden','MA金叉'],['ma_slope_gt','MA斜率>'],['macd_cross_golden','MACD金叉'],['macd_bar_gt','MACD柱>']]:
+      [['ma_cross_dead','MA死叉'],['ma_slope_lt','MA斜率<'],['macd_cross_dead','MACD死叉'],['macd_bar_local_max','MACD柱顶'],['macd_bar_local_min','MACD柱底']];
+    const optHtml=opts.map(([v,l])=>'<option value="'+v+'"'+(c.type===v?' selected':'')+'>'+l+'</option>').join('');
+    const cid=c.id, s=side;
+    return'<div class="cond-card" id="cond-'+cid+'"><span class="cond-remove" onclick="removeCondition('+cid+',\''+s+'\')">x</span><div><select onchange="onCondTypeChange('+cid+',\''+s+'\',this.value)"><option value="">-- 选择条件 --</option>'+optHtml+'</select></div><div id="cond-params-'+cid+'">'+renderCondParams(c)+'</div></div>';
+  }).join('');
+}
+
+function renderCondParams(c){
+  if(!c.type)return '';
+  let h='<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">';
+  const cid=c.id;
+  if(c.type==='ma_cross_golden'||c.type==='ma_cross_dead'){
+    h+='<label class="cond-label">快:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="fast_period" value="'+(c.params.fast_period||5)+'" style="width:45px">';
+    h+='<label class="cond-label">慢:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="slow_period" value="'+(c.params.slow_period||20)+'" style="width:45px">';
+  }else if(c.type==='ma_slope_gt'||c.type==='ma_slope_lt'){
+    h+='<label class="cond-label">周期:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="period" value="'+(c.params.period||20)+'" style="width:45px">';
+    h+='<label class="cond-label">阈值:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="threshold" value="'+(c.params.threshold||0)+'" step="0.1" style="width:55px">';
+  }else if(c.type==='macd_bar_gt'){
+    h+='<label class="cond-label">阈值:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="threshold" value="'+(c.params.threshold||0)+'" step="0.001" style="width:65px">';
+  }else if(c.type==='macd_bar_local_max'||c.type==='macd_bar_local_min'){
+    h+='<label class="cond-label">窗口:</label><input type="number" class="cond-param" data-id="'+cid+'" data-param="window" value="'+(c.params.window||2)+'" style="width:45px">';
+  }
+  h+='</div>';
+  return h;
+}
+
+function onCondTypeChange(id,side,newType){
+  const cond=allConditions[side].find(c=>c.id===id);
+  if(!cond)return;
+  cond.type=newType;cond.params={};
+  if(newType==='ma_cross_golden'||newType==='ma_cross_dead'){cond.params={fast_period:5,slow_period:20};}
+  else if(newType==='ma_slope_gt'||newType==='ma_slope_lt'){cond.params={period:20,threshold:0};}
+  else if(newType==='macd_cross_golden'||newType==='macd_cross_dead'){cond.params={fast:12,slow:26,signal:9};}
+  else if(newType==='macd_bar_gt'){cond.params={threshold:0};}
+  else if(newType==='macd_bar_local_max'||newType==='macd_bar_local_min'){cond.params={window:2};}
+  renderConditions(side);
+}
+
+function onCondParamChange(id,key,value){
+  for(const side of['buy','sell']){
+    const cond=allConditions[side].find(c=>c.id===id);
+    if(cond){cond.params[key]=value;break;}
+  }
+}
+
+/* 回测 V2 */
+async function runBacktestV2(){
+  if(!currentCode)return toast('请先加载K线数据','error');
+  const buyConds=allConditions.buy.map(c=>Object.assign({type:c.type},c.params));
+  const sellConds=allConditions.sell.map(c=>Object.assign({type:c.type},c.params));
+  if(!buyConds.length&&!sellConds.length)return toast('请至少添加一条条件','error');
+  const start=document.getElementById('startDateInput').value.trim(),end=document.getElementById('endDateInput').value.trim();
+  showLoading('运行组合策略回测...');
+  try{
+    const reqBody={code:currentCode,buy_conditions:buyConds,sell_conditions:sellConds,start_date:start||null,end_date:end||null,limit:currentLimit,adjust:currentAdjust};
+    const json=await fetchJSON(API+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(reqBody)});
+    if(json.error)return toast(json.error,'error');
+    currentSignals=json.signals||[];
+    if(json.name)currentStockName=json.name;
+    renderKline(currentKlineData,currentStockName||currentCode,currentSignals);
+    renderVolume(currentKlineData);
+    renderMetrics(json.metrics,json.name||currentCode);
+    renderEquityChart(json.equity,json.signals);
+    toast((json.name||currentCode)+' 回测完成','success');
+  }catch(e){toast(e.message,'error');}finally{hideLoading();}
+}
+
+function renderMetrics(m,name){
+  const grid=document.getElementById('metricsGrid');
+  grid.style.display='grid';
+  const bhReturn=m.buy_hold_return??0;
+  const items=[
+    {label:'股票',val:name||'','cls':'neutral'},
+    {label:'总收益率',val:(m.total_return??0).toFixed(2)+'%',cls:(m.total_return>=0?'pos':'neg')},
+    {label:'资产终值',val:'¥'+(m.final_value??0).toLocaleString('zh-CN',{minimumFractionDigits:2}),cls:'neutral'},
+    {label:'年化收益',val:(m.annual_return??0).toFixed(2)+'%',cls:(m.annual_return>=0?'pos':'neg')},
+    {label:'最大回撤',val:(m.max_drawdown??0).toFixed(2)+'%',cls:'neg'},
+    {label:'夏普比率',val:(m.sharpe_ratio??0).toFixed(3),cls:'neutral'},
+    {label:'卡玛比率',val:(m.calmar_ratio??0).toFixed(3),cls:'neutral'},
+    {label:'胜率',val:(m.win_rate??0).toFixed(2)+'%',cls:(m.win_rate>=50?'pos':'neg')},
+    {label:'盈亏比',val:(m.avg_pnl_pct??0).toFixed(3),cls:'neutral'},
+    {label:'交易次数',val:(m.total_trades??0)+'笔',cls:'neutral'},
+    {label:'买入持有',val:bhReturn.toFixed(2)+'%',cls:(bhReturn>=0?'pos':'neg')}
+  ];
+  grid.innerHTML=items.map(i=>'<div class="metric-card"><div class="metric-label">'+i.label+'</div><div class="metric-val '+i.cls+'">'+i.val+'</div></div>').join('');
+}
+
+function renderEquityChart(equity,buyHoldEquity){
+  if(!equity||!equity.length){console.warn('renderEquityChart: equity为空',equity);return;}
+  if(!chartEquity){console.error('chartEquity 未初始化!');return;}
+  const el=document.getElementById('chart-equity');
+  el.style.display='block';
+  let vals=equity.map(d=>d.equity);
+  const equityDates=equity.map(d=>d.date);
+  const series=[{name:'策略净值',type:'line',data:vals,smooth:false,symbol:'none',lineStyle:{width:2,color:'#58a6ff'},areaStyle:{color:{type:'linear',x:0,y:0,x2:0,y2:1,colorStops:[{offset:0,color:'rgba(88,166,255,.25)'},{offset:1,color:'rgba(88,166,255,0)'}]}}}];
+  if(buyHoldEquity&&buyHoldEquity.length){
+    series.push({name:'买入持有',type:'line',data:buyHoldEquity.map(d=>d.equity),smooth:false,symbol:'none',lineStyle:{width:1,color:'#8b949e',type:'dashed'}});
+  }
+  chartEquity.resize();
+  chartEquity.setOption({
+    backgroundColor:'#0d1117',animation:false,
+    title:{text:'策略净值曲线',textStyle:{color:'#8b949e',fontSize:13},left:12,top:6},
+    tooltip:{trigger:'axis',backgroundColor:'#161b22',borderColor:'#30363d',textStyle:{color:'#e6edf3',fontSize:11}},
+    legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:series.map(s=>s.name)},
+    grid:{left:'70px',right:'60px',top:'40px',bottom:'48px'},
+    xAxis:{type:'category',data:equityDates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:10},splitLine:{show:false}},
+    yAxis:{type:'value',position:'right',scale:true,axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
+    dataZoom:[{type:'slider',xAxisIndex:0,start:sharedZoom.start,end:sharedZoom.end,show:false},{type:'inside',xAxisIndex:0}],
+    series:series
+  },true);
+}
+
+/* 盘后数据下载 */
+let _dlAdjust = null;
+let _dlTimer = null;
+let _dlRunning = false;
+
+/* 启动 */
+document.addEventListener('DOMContentLoaded',()=>{
+  // 前端版本徽标：确认浏览器实际加载的是哪份 main.js（避免缓存旧版误以为没改）
+  console.log('[hqaiquant] 前端版本', APP_VERSION);
+  try{var __h1=document.querySelector('.header h1');if(__h1)__h1.insertAdjacentHTML('beforeend',' <span style="font-size:12px;font-weight:400;color:#888;">'+APP_VERSION+'</span>');}catch(e){}
+  initCharts();
+  // 预填通达信 vipdoc 目录（若存在已保存配置则覆盖默认值）
+  fillTdxRootIfEmpty();
+  // 自动加载（用于分享链接 / 截图校验）：?auto=CHAN&code=sh600000
+  const _u=new URLSearchParams(location.search);
+  const _auto=_u.get('auto');
+  if(_auto){
+    const _c=_u.get('code');
+    if(_c){const _ci=document.getElementById('stockCodeInput');if(_ci)_ci.value=_c;}
+  }
+  loadKline();
+  if(_auto){
+    const _names=_auto.split(',');
+    setTimeout(()=>{_names.forEach(n=>{try{addIndicator(n);}catch(e){console.error('[auto]',e);}});},2600);
+  }
+  // 初始化 MA_SLOPE 均线类型切换事件
+  document.querySelectorAll('input[name="slope-ma"]').forEach(radio => {
+    radio.addEventListener('change', onSlopeMaTypeChange);
+  });
+  onSlopeMaTypeChange();
+  document.addEventListener('input',function(e){
+    if(e.target.classList.contains('cond-param')){
+      var id=parseInt(e.target.dataset.id);
+      var key=e.target.dataset.param;
+      var v=parseFloat(e.target.value);
+      if(!isNaN(v))onCondParamChange(id,key,v);
+    }
+  });
+});
+
+/* 策略选择 */
+function selectStrategy(strategy) {
+  currentStrategy = strategy;
+  document.querySelectorAll('.strategy-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.textContent.includes(strategy === 'macd' ? 'MACD' : strategy));
+  });
+}
+
+/* BOMA 策略回测 */
+async function runBomaBacktest() {
+  if (!currentCode) return toast('请先选择股票', 'error');
+
+  // 重新加载全量K线数据（确保和回测数据范围一致）
+  showLoading('正在加载全量K线数据...');
+  try {
+    let url = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0' + '&source=' + currentSource;
+    const _s = document.getElementById('startDateInput').value.trim();
+    const _e = document.getElementById('endDateInput').value.trim();
+    if (_s) url += '&start_date=' + _s;
+    if (_e) url += '&end_date=' + _e;
+    const _j = await fetchJSON(url);
+    currentKlineData = _j.data;
+    currentStockName = _j.name || '';
+  } catch(e) {
+    toast('加载K线数据失败: ' + e.message, 'error');
+    hideLoading();
+    return;
+  }
+  hideLoading();
+
+  const macdFast   = parseInt(document.getElementById('param-boma-fast').value) || 12;
+  const macdSlow   = parseInt(document.getElementById('param-boma-slow').value) || 26;
+  const macdSignal = parseInt(document.getElementById('param-boma-signal').value) || 9;
+  const macdMaType  = document.getElementById('param-boma-macd-ma-type').value;
+  const macdAtrNorm = document.getElementById('param-boma-atr-norm').checked;
+  const maType    = document.getElementById('param-boma-ma-type').value;
+  const maPeriod   = parseInt(document.getElementById('param-boma-ma-period').value) || 200;
+
+  const start = document.getElementById('startDateInput').value.trim() || '2023-01-01';  // 默认从2023-01-01开始（和search()一致）
+  const end   = document.getElementById('endDateInput').value.trim();
+
+  showLoading('正在运行BOMA策略回测...');
+
+  try {
+    const reqBody = {
+      code: currentCode,
+      macd_fast: macdFast,
+      macd_slow: macdSlow,
+      macd_signal: macdSignal,
+      macd_ma_type: macdMaType,
+      macd_atr_norm: macdAtrNorm,
+      ma_type: maType,
+      ma_period: maPeriod,
+      backtest_start: start || '2023-01-01',  // 回测起始日期（和最优参数搜索一致）
+      start_date: start || null,  // K线数据起始日期（可选）
+      end_date: end || null,
+      limit: 0,  // BOMA 回测必须加载全部数据（和 search() 一致）
+      adjust: currentAdjust,
+      source: currentSource
+    };
+
+    const json = await fetchJSON(API + '/api/backtest/boma', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(reqBody)
+    });
+
+    if (json.error) return toast(json.error, 'error');
+
+    currentSignals = json.signals || [];
+    if (json.name) currentStockName = json.name;
+
+    // 清除已有的策略指标
+    addedIndicators = addedIndicators.filter(i =>
+      !i.key || !i.key.includes('_strategy')
+    );
+
+    // 从 signals 中构建 MACD 指标数据
+    if (json.signals && json.signals.length > 0) {
+      const macdData = json.signals.map(s => ({
+        date: s.date,
+        DIF: s.DIF,
+        DEA: s.DEA,
+        MACD: s.MACD_BAR
+      }));
+      addedIndicators.push({
+        name: 'MACD',
+        params: { fast: macdFast, slow: macdSlow, signal: macdSignal, ma_type: macdMaType, atr_norm: macdAtrNorm },
+        data: macdData,
+        key: 'MACD_strategy'
+      });
+    }
+
+    // 从 signals 中构建均线指标数据
+    const maCol = ['EMA','MA'].includes(maType)
+      ? maType + maPeriod
+      : maType + '_' + maPeriod;
+    if (json.signals && json.signals.length > 0 && json.signals[0][maCol] !== undefined) {
+      const maData = json.signals.map(s => ({
+        date: s.date,
+        [maType === 'EMA' ? 'EMA' : maType === 'MA' ? 'MA' : maType]: s[maCol]
+      }));
+      // 找到正确的键名
+      const maKey = Object.keys(maData[0]).filter(k => k !== 'date')[0];
+      addedIndicators.push({
+        name: maType,
+        params: { periods: [maPeriod] },
+        data: maData,
+        key: maType + '_strategy'
+      });
+    }
+
+    updateAddedList();
+
+    // 显示绩效指标
+    displayMetrics(json.metrics, json.name || currentCode);
+
+    // 渲染K线（带买卖信号 + 均线叠加）
+    renderKline(currentKlineData, currentStockName || currentCode, currentSignals);
+
+    // 渲染MACD指标窗口
+    renderIndicatorWindow('MACD');
+
+    // 渲染净值曲线
+    renderEquityChart(json.equity, json.buy_hold_equity);
+
+    toast((json.name || currentCode) + ' 回测完成', 'success');
+  } catch (e) {
+    toast('回测失败: ' + e.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+/* BOMA 最优参数搜索 */
+async function runBomaOptimize() {
+  if (!currentCode) return toast('请先选择股票', 'error');
+
+  showLoading('正在搜索最优参数（约10秒）...');
+  try {
+    // 【修复】读取数据管理界面的开始日期和结束日期
+    const startDate = document.getElementById('startDateInput')?.value || '2023-01-01';
+    const endDate = document.getElementById('endDateInput')?.value || '';
+    
+    const json = await fetchJSON(API + '/api/backtest/boma/optimize', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        code: currentCode,
+        backtest_start: startDate,
+        end_date: endDate,
+        top_n: 5
+      })
+    });
+
+    if (json.error) return toast(json.error, 'error');
+
+    // 保存 top_results 到全局变量
+    window.bomaTopResults = json.top_results || [];
+
+    // 填充下拉列表
+    const select = document.getElementById('boma-top-select');
+    select.innerHTML = '<option value="">-- 请选择最优参数 --</option>';
+    window.bomaTopResults.forEach((r, idx) => {
+      const p = r["策略参数"];
+      const label = `#${idx+1} 收益${r["收益"]}% 回撤${r["回撤"]}% 交易${r["交易次数"]}笔`;
+      const opt = document.createElement('option');
+      opt.value = JSON.stringify(p);
+      opt.textContent = label;
+      select.appendChild(opt);
+    });
+
+    // 【修复】添加下拉列表的 change 事件处理函数（选择不同参数时自动运行回测）
+    select.addEventListener('change', async function() {
+      const val = this.value;
+      if (!val) return;
+      
+      // 找到选中的结果
+      const idx = this.selectedIndex - 1;
+      const result = window.bomaTopResults ? window.bomaTopResults[idx] : null;
+      
+      if (result) {
+        // 更新输入框
+        const p = result["策略参数"];
+        document.getElementById('param-boma-fast').value   = p["MACD_fast"];
+        document.getElementById('param-boma-slow').value   = p["MACD_slow"];
+        document.getElementById('param-boma-signal').value = p["MACD_signal"];
+        document.getElementById('param-boma-macd-ma-type').value = p["MACD_ma_type"];
+        document.getElementById('param-boma-atr-norm').checked  = p["MACD_atr_norm"];
+        document.getElementById('param-boma-ma-type').value = p["均线类型"];
+        document.getElementById('param-boma-ma-period').value = p["均线周期"][0];
+        
+        // 【关键】自动运行回测
+        toast('参数已更新，正在运行回测...', 'info');
+        await runBomaBacktest();
+      }
+    });
+
+    // 显示下拉列表
+    document.getElementById('boma-optimize-section').style.display = 'block';
+
+    // 【关键】自动选择 Top1 并立即显示回测结果
+    select.value = JSON.stringify(window.bomaTopResults[0]["策略参数"]);
+    await displayBomaBacktestResult(window.bomaTopResults[0]);
+
+    toast('最优参数搜索完成！已显示 Top1 结果，可在下拉列表选择其他参数', 'success');
+  } catch (e) {
+    toast('最优参数搜索失败: ' + e.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+/* 显示 BOMA 回测结果（绩效指标 + K线买卖点 + MACD窗口 + 净值曲线） */
+async function displayBomaBacktestResult(result) {
+  const p = result["策略参数"];
+
+  // 1. 将参数填充到输入框（MACD + 均线）
+  document.getElementById('param-boma-fast').value   = p["MACD_fast"];
+  document.getElementById('param-boma-slow').value   = p["MACD_slow"];
+  document.getElementById('param-boma-signal').value = p["MACD_signal"];
+  document.getElementById('param-boma-macd-ma-type').value = p["MACD_ma_type"];
+  document.getElementById('param-boma-atr-norm').checked  = p["MACD_atr_norm"];
+  document.getElementById('param-boma-ma-type').value = p["均线类型"];
+  document.getElementById('param-boma-ma-period').value = p["均线周期"][0];
+
+      // 2. 【关键】重新加载全量K线数据（从第一根K线开始，确保指标计算正确）
+      showLoading('正在加载回测结果...');
+      try {
+        if (!currentCode) { hideLoading(); return toast('请先选择股票', 'error'); }
+        
+        // 加载全量K线数据（不传 start_date，从第一根K线开始）
+        let klineUrl = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0';
+        const _j = await fetchJSON(klineUrl);
+        currentKlineData = _j.data;
+        if (_j.name) currentStockName = _j.name;
+        
+        // 【关键】切片到回测区间
+        const _start = result["回测开始日期"];
+        const _end = result["回测结束日期"] || "2099-12-31";
+        
+        // 切片K线数据（只保留回测区间）
+        currentKlineData = currentKlineData.filter(d => d.date >= _start && d.date <= _end);
+        
+        // 切片signals数据（只保留回测区间的信号）
+        // 【注意】不直接修改 result["signals"]，因为它是 window.bomaTopResults 的引用
+        const signalsFull = result["signals"] || [];
+        const signals = signalsFull.filter(s => s.date >= _start && s.date <= _end);
+        
+        // 3. 从 result 中提取其他数据
+        const equity = (result["equity"] || []).filter(e => e.date >= _start && e.date <= _end);
+        const buyHoldEquity = (result["buy_hold_equity"] || []).filter(e => e.date >= _start && e.date <= _end);
+        const metrics = {
+          "total_return": result["收益"],
+          "max_drawdown": result["回撤"],
+          "annual_return": result["年化"],
+          "sharpe_ratio": result["夏普"],
+          "calmar_ratio": result["卡玛"],
+          "win_rate": result["胜率"],
+          "total_trades": result["交易次数"],
+          "avg_hold_days": result["平均持仓天数"],
+          "final_value": result["最终权益"],
+          "buy_hold_return": result["买入持有收益"],
+          "buy_hold_drawdown": result["买入持有回撤"],
+          "start_date": result["回测开始日期"],
+          "end_date": result["回测结束日期"],
+        };
+        
+        // 4. 保存信号数据
+        currentSignals = signals;
+
+    // 4. 清除已有的策略指标和同名的普通指标
+    //    确保只显示当前策略的指标（避免多个同名指标冲突）
+    const strategyIndNames = ['MACD', p["均线类型"]];
+    addedIndicators = addedIndicators.filter(i =>
+      !(i.key && i.key.includes('_strategy')) && !strategyIndNames.includes(i.name)
+    );
+
+    // 5. 从 signals 中构建 MACD 指标数据
+    if (signals && signals.length > 0) {
+      const macdData = signals.map(s => ({
+        date: s.date,
+        DIF: s.DIF,
+        DEA: s.DEA,
+        MACD: s.MACD_BAR
+      }));
+      addedIndicators.push({
+        name: 'MACD',
+        params: { fast: p["MACD_fast"], slow: p["MACD_slow"], signal: p["MACD_signal"], ma_type: p["MACD_ma_type"], atr_norm: p["MACD_atr_norm"] },
+        data: macdData,
+        key: 'MACD_strategy'
+      });
+    }
+
+    // 6. 从 signals 中构建均线指标数据
+    const maCol = ['EMA','MA'].includes(p["均线类型"])
+      ? p["均线类型"] + p["均线周期"][0]
+      : p["均线类型"] + '_' + p["均线周期"][0];
+    if (signals && signals.length > 0 && signals[0][maCol] !== undefined) {
+      const maData = signals.map(s => ({
+        date: s.date,
+        [p["均线类型"] === 'EMA' ? 'EMA' : p["均线类型"] === 'MA' ? 'MA' : p["均线类型"]]: s[maCol]
+      }));
+      const maKey = Object.keys(maData[0]).filter(k => k !== 'date')[0];
+      addedIndicators.push({
+        name: p["均线类型"],
+        params: { periods: [p["均线周期"][0]] },
+        data: maData,
+        key: p["均线类型"] + '_strategy'
+      });
+    }
+
+    updateAddedList();
+
+    // 7. 显示绩效指标
+    displayMetrics(metrics, currentCode);
+
+    // 8. 保存 equity 数据到全局变量（用于指标窗口渲染）
+    window.currentEquityData = equity || [];
+    window.currentBuyHoldEquity = buyHoldEquity || [];
+
+    // 9. 渲染K线（带买卖信号 + 均线叠加）
+    renderKline(currentKlineData, currentStockName || currentCode, currentSignals);
+
+    // 10. 渲染MACD指标窗口
+    renderIndicatorWindow('MACD');
+
+    // 11. 渲染净值曲线窗口
+    renderEquityWindow();
+
+    toast(`已显示回测结果: 收益 ${metrics.total_return}%`, 'success');
+  } catch (e) {
+    toast('加载回测结果失败: ' + e.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+/* 显示绩效指标（在K线图上方） */
+function displayMetrics(m, name) {
+  const display = document.getElementById('metricsDisplay');
+  const grid = document.getElementById('metricsGrid');
+  
+  if (!m || !display || !grid) return;
+  
+  const bhReturn = m.buy_hold_return ?? 0;
+  const bhDrawdown = m.buy_hold_drawdown ?? 0;
+  const startDate = m.start_date || '';
+  const endDate = m.end_date || '';
+  const backtestPeriod = (startDate && endDate) ? `${startDate} ~ ${endDate}` : '';
+  
+  const items = [
+    {label: '股票', val: name || '', cls: 'neutral'},
+    {label: '回测区间', val: backtestPeriod, cls: 'neutral'},
+    {label: '总收益率', val: (m.total_return ?? 0).toFixed(2) + '%', cls: (m.total_return >= 0 ? 'pos' : 'neg')},
+    {label: '资产终值', val: '¥' + (m.final_value ?? 0).toLocaleString('zh-CN', {minimumFractionDigits: 2}), cls: 'neutral'},
+    {label: '年化收益', val: (m.annual_return ?? 0).toFixed(2) + '%', cls: (m.annual_return >= 0 ? 'pos' : 'neg')},
+    {label: '最大回撤', val: (m.max_drawdown ?? 0).toFixed(2) + '%', cls: 'neg'},
+    {label: '夏普比率', val: (m.sharpe_ratio ?? 0).toFixed(3), cls: (m.sharpe_ratio >= 1 ? 'pos' : m.sharpe_ratio >= 0 ? 'neutral' : 'neg')},
+    {label: 'Calmar', val: (m.calmar_ratio ?? 0).toFixed(3), cls: (m.calmar_ratio >= 1 ? 'pos' : m.calmar_ratio >= 0 ? 'neutral' : 'neg')},
+    {label: '胜率', val: (m.win_rate ?? 0).toFixed(2) + '%', cls: (m.win_rate >= 50 ? 'pos' : 'neg')},
+    {label: '平均盈亏', val: (m.avg_pnl_pct ?? 0).toFixed(2) + '%', cls: (m.avg_pnl_pct >= 0 ? 'pos' : 'neg')},
+    {label: '交易次数', val: (m.total_trades ?? 0) + '笔', cls: 'neutral'},
+    {label: '买入持有收益', val: bhReturn.toFixed(2) + '%', cls: (bhReturn >= 0 ? 'pos' : 'neg')},
+    {label: '买入持有回撤', val: bhDrawdown.toFixed(2) + '%', cls: 'neg'},
+  ];
+  
+  grid.innerHTML = items.map(i => {
+    return '<div style="text-align:center;padding:8px 10px;background:rgba(255,255,255,0.03);border-radius:6px;border:1px solid var(--border);">' +
+      '<div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">' + i.label + '</div>' +
+      '<div style="font-size:15px;font-weight:700;color:' + (i.cls === 'pos' ? 'var(--red)' : i.cls === 'neg' ? 'var(--green)' : 'var(--text)') + ';">' + i.val + '</div>' +
+      '</div>';
+  }).join('');
+  
+  display.style.display = 'block';
+}
+
+// ========== 用户标注功能 ==========
+let userLabels = [];  // 当前股票的标注数据
+let contextMenuVisible = false;
+let deleteMenuVisible = false;
+let selectedDate = null;
+
+// 加载标注数据
+async function loadLabels() {
+  if (!currentCode) return;
+  try {
+    const resp = await fetch(`/api/label/${currentCode}`);
+    const data = await resp.json();
+    userLabels = data.labels || [];
+    // 重新渲染K线（会包含用户标注）
+    if (currentKlineData && currentKlineData.length) {
+      renderKline(currentKlineData);
+    }
+  } catch (e) {
+    console.error('加载标注失败:', e);
+  }
+}
+
+// 保存标注
+async function saveLabel(date, labelType) {
+  try {
+    await fetch('/api/label', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        code: currentCode,
+        date: date,
+        label_type: labelType
+      })
+    });
+    await loadLabels();  // 重新加载
+  } catch (e) {
+    toast('保存标注失败', 'error');
+  }
+}
+
+// 删除标注
+async function deleteLabel(date) {
+  try {
+    await fetch(`/api/label?code=${currentCode}&date=${date}`, {
+      method: 'DELETE'
+    });
+    await loadLabels();  // 重新加载
+  } catch (e) {
+    toast('删除标注失败', 'error');
+  }
+}
+
+
+// 显示右键菜单
+function showContextMenu(x, y, date, hasLabel) {
+  hideContextMenu();
+  
+  const menu = hasLabel ? 
+    document.getElementById('deleteMenu') : 
+    document.getElementById('contextMenu');
+  
+  menu.style.display = 'block';
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
+  
+  selectedDate = date;
+  
+  // 绑定菜单项点击事件
+  menu.querySelectorAll('.menu-item').forEach(item => {
+    item.onclick = () => {
+      const type = item.dataset.type;
+      if (type === 'cancel') {
+        hideContextMenu();
+      } else if (type === 'delete') {
+        deleteLabel(selectedDate);
+        hideContextMenu();
+      } else {
+        saveLabel(selectedDate, type);
+        hideContextMenu();
+      }
+    };
+  });
+}
+
+// 隐藏右键菜单
+function hideContextMenu() {
+  document.getElementById('contextMenu').style.display = 'none';
+  document.getElementById('deleteMenu').style.display = 'none';
+}
+
+// 初始化右键菜单
+function initContextMenu() {
+  const chartDom = document.getElementById('chart-kline');
+  if (!chartDom) return;
+  
+  // 方案：给 document 绑定右键事件，判断是否点在K线图上
+  document.addEventListener('contextmenu', (e) => {
+    // 检查是否点在 chart-kline 区域内
+    const rect = chartDom.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+      return;  // 不在K线图区域内，不处理
+    }
+    
+    e.preventDefault();
+    e.stopPropagation();
+    
+    // 用 chartKline.convertFromPixel 获取点击位置对应的数据索引
+    // 注意：需要用相对于 chart-kline 的坐标
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    try {
+      const point = chartKline.convertFromPixel({ seriesIndex: 0 }, [x, y]);
+      if (!point || point[0] === undefined) return;
+      
+      const dataIndex = Math.round(point[0]);
+      if (dataIndex < 0 || dataIndex >= currentKlineData.length) return;
+      
+      const date = currentKlineData[dataIndex].date;
+      
+      // 检查是否已有标注
+      const hasLabel = userLabels.some(l => l.date === date);
+      
+      showContextMenu(e.clientX, e.clientY, date, hasLabel);
+    } catch(err) {
+      console.error('右键菜单错误：', err);
+    }
+  }, true);  // 捕获阶段
+  
+  // 点击其他地方隐藏菜单
+  document.addEventListener('click', () => {
+    hideContextMenu();
+  });
+}
+
+
+
+// 包装 loadKline，加载完成后加载标注并初始化右键菜单
+(function(){
+  const _orig = window.loadKline;
+  window.loadKline = async function(limit){
+    await _orig.call(this, limit);
+    await loadLabels();
+    // initContextMenu 只执行一次
+    if(!window._ctxMenuInited){
+      initContextMenu();
+      window._ctxMenuInited = true;
+    }
+  };
+})();

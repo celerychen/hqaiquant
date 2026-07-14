@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 运行时缓存（自动生成，非源码）
+tdx_cache/
+backend/core/tdx_cache/
+stock_data/tdxdata/tdx_output/
+
+# 前端依赖
+node_modules/
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 日志
+*.log
+/tmp/
+
+# WorkBuddy 项目私有数据（记忆/缓存，勿提交）
+.workbuddy/
+
+# OS
+.DS_Store
+Thumbs.db

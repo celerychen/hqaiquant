@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>缠论渲染验证页（同源/同后端）</title>
+<script src="/static/echarts.min.js"></script>
+<style>
+  html,body{margin:0;background:#0d1117;color:#e6edf3;font-family:system-ui,monospace;}
+  #report{position:fixed;top:0;left:0;z-index:99;background:#161b22;border:1px solid #30363d;
+            padding:8px 14px;font-size:15px;font-weight:bold;color:#58a6ff;}
+  #chart{width:1600px;height:820px;margin-top:42px;}
+</style>
+</head>
+<body>
+<div id="report">加载中…</div>
+<div id="chart"></div>
+<script>
+const API='http://localhost:8888';
+const CODE='sh600000';
+async function main(){
+  const [klResp, chResp] = await Promise.all([
+    fetch(`${API}/api/kline/${CODE}?limit=750&adjust=qfq`).then(r=>r.json()),
+    fetch(`${API}/api/indicator`,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code:CODE,indicator:'CHAN',limit:750,params:{zhongshu_combine:true,show_signals:true}})}).then(r=>r.json())
+  ]);
+  const klineArr = Array.isArray(klResp)?klResp:(klResp.data||[]);
+  const chanData = chResp.data;
+  const dates = klineArr.map(d=>d.date);
+  const BS_TEXT={1:'一买',4:'类一买',2:'二买',5:'类二买',3:'三买','-1':'一卖','-4':'类一卖','-2':'二卖','-5':'类二卖','-3':'三卖'};
+  const chanMap={},signalMap={},closeMap={};
+  chanData.forEach(d=>{ if(d.chan_line!==null) chanMap[d.date]=d.chan_line; if(d.signal!==null) signalMap[d.date]=d.signal; });
+  klineArr.forEach(d=>{ closeMap[d.date]=d.close; });
+  const chanLineData = dates.map(date=> chanMap[date]!==undefined?[date,chanMap[date]]:null).filter(Boolean);
+
+  const buyData=[],sellData=[];
+  Object.keys(signalMap).forEach(date=>{
+    const code=signalMap[date];
+    const price=chanMap[date]!==undefined?chanMap[date]:(closeMap[date]!==undefined?closeMap[date]:null);
+    if(price===null) return;
+    const isBuy=code>0;
+    const text=BS_TEXT[code]||(isBuy?'买':'卖');
+    const item={value:[date,price],label:{show:true,formatter:text,position:isBuy?'top':'bottom',
+      color:isBuy?'#f85149':'#3fb950',backgroundColor:'rgba(8,10,18,0.85)',padding:[3,5],borderRadius:3,fontSize:12,fontWeight:'bold'}};
+    if(isBuy){ item.symbol=code===1?'triangle':(code===4?'pin':(code===2?'circle':(code===5?'rect':'diamond')));
+      item.itemStyle={color:'#f85149'}; item.symbolSize=15; buyData.push(item); }
+    else { item.symbol=code===-1?'triangle':(code===-4?'pin':(code===-2?'circle':(code===-5?'rect':'diamond')));
+      item.itemStyle={color:'#3fb950'}; item.symbolSize=15;
+      if(item.symbol==='triangle'||item.symbol==='pin') item.symbolRotate=180; sellData.push(item); }
+  });
+
+  // 笔转折点 买区/卖区
+  const turnPts=Object.keys(chanMap).filter(d=>signalMap[d]===undefined).sort((a,b)=>dates.indexOf(a)-dates.indexOf(b)).map(d=>[d,chanMap[d]]);
+  const isPeak=j=>{const p=turnPts[j][1];const prev=j>0?turnPts[j-1][1]:null;const next=j<turnPts.length-1?turnPts[j+1][1]:null;
+    if(prev!==null&&next!==null)return (p<prev&&p<next)?'low':(p>prev&&p>next?'high':null);
+    if(prev!==null)return p<prev?'low':(p>prev?'high':null);
+    if(next!==null)return p<next?'low':(p>next?'high':null);return null;};
+  const turnData=[];
+  for(let j=0;j<turnPts.length;j++){const kind=isPeak(j);if(!kind)continue;const [d,p]=turnPts[j];const isLow=kind==='low';
+    turnData.push({value:[d,p],symbol:'circle',symbolSize:6,itemStyle:{color:'#8b949e'},
+      label:{show:true,formatter:isLow?'买区':'卖区',position:isLow?'bottom':'top',
+        color:isLow?'#f85149':'#3fb950',backgroundColor:'rgba(8,10,18,0.7)',padding:[1,3],borderRadius:2,fontSize:10,fontWeight:'bold'}});}
+
+  const chart=echarts.init(document.getElementById('chart'));
+  chart.setOption({
+    backgroundColor:'#0d1117',animation:false,
+    grid:{left:'60px',right:'60px',top:'12px',bottom:'48px'},
+    xAxis:{type:'category',data:dates,axisLabel:{color:'#8b949e',fontSize:11}},
+    yAxis:{type:'value',position:'right',scale:true,axisLabel:{color:'#8b949e',fontSize:11}},
+    dataZoom:[{type:'inside',xAxisIndex:0,start:0,end:100},{type:'slider',xAxisIndex:0,start:0,end:100,bottom:2,height:16}],
+    series:[
+      {type:'candlestick',data:klineArr.map(d=>[d.open,d.close,d.low,d.high]),
+        itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'}},
+      {type:'line',data:chanLineData,connectNulls:false,symbol:'none',lineStyle:{color:'#2196f3',width:2}},
+      {type:'scatter',data:turnData,z:5},
+      {type:'scatter',data:buyData,z:9},
+      {type:'scatter',data:sellData,z:9},
+    ]
+  });
+  const nBuy=buyData.length, nSell=sellData.length;
+  document.getElementById('report').textContent=
+    `浦发银行(sh600000) 同源同后端渲染 → 缠论买点: ${nBuy} 个 | 卖点: ${nSell} 个 | 买区/卖区: ${turnData.length} 个`;
+  window.__proof={nBuy,nSell,nTurn:turnData.length,buyDates:buyData.map(b=>b.value[0])};
+}
+main();
+</script>
+</body>
+</html>
