@@ -360,8 +360,14 @@
     <div class="sp-section">
       <h3>策略回测</h3>
       
-      <!-- BOMA策略参数 -->
-      <div id="boma-params">
+      <!-- 策略分组：BOMA（可折叠框；将来写其他策略时复制此 .strategy-group 结构即可） -->
+      <details class="strategy-group" open>
+        <summary class="sg-summary">
+          <span class="sg-chevron">▸</span>
+          <span class="sg-title">BOMA策略</span>
+        </summary>
+        <div class="sg-body">
+        <div id="boma-params">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;align-items:end;">
           <div>
             <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">快线</label>
@@ -418,6 +424,8 @@
           <option value="">-- 请选择最优参数 --</option>
         </select>
       </div>
+        </div>
+      </details>
     </div>
   </div>
 

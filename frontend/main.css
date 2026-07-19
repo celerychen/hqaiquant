@@ -202,3 +202,13 @@ input[type="date"]::-webkit-clear-button{
   background: var(--border);
   margin: 4px 0;
 }
+
+/* 策略回测：可折叠分组框（一个策略一个框，将来写其他策略复制此结构） */
+.strategy-group{border:1px solid var(--border);border-radius:8px;margin-bottom:12px;background:var(--bg);overflow:hidden;}
+.sg-summary{display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);background:var(--panel);user-select:none;list-style:none;outline:none;}
+.sg-summary::-webkit-details-marker{display:none;}
+.sg-summary:hover{background:rgba(88,166,255,.06);}
+.sg-chevron{display:inline-block;transition:transform .2s ease;color:var(--accent);font-size:12px;line-height:1;}
+.strategy-group[open] .sg-chevron{transform:rotate(90deg);}
+.sg-title{flex:1;}
+.sg-body{padding:12px;background:var(--bg);}
