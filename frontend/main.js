@@ -2051,6 +2051,7 @@ function displayMetrics(m, name) {
   if (!m || !display || !grid) return;
   
   const bhReturn = m.buy_hold_return ?? 0;
+  const bhDrawdown = m.buy_hold_drawdown ?? 0;
   const startDate = m.start_date || '';
   const endDate = m.end_date || '';
   const backtestPeriod = (startDate && endDate) ? `${startDate} ~ ${endDate}` : '';
@@ -2067,6 +2068,7 @@ function displayMetrics(m, name) {
     {label: '平均盈亏', val: (m.avg_pnl_pct ?? 0).toFixed(2) + '%', cls: (m.avg_pnl_pct >= 0 ? 'pos' : 'neg')},
     {label: '交易次数', val: (m.total_trades ?? 0) + '笔', cls: 'neutral'},
     {label: '买入持有收益', val: bhReturn.toFixed(2) + '%', cls: (bhReturn >= 0 ? 'pos' : 'neg')},
+    {label: '买入持有回撤', val: bhDrawdown.toFixed(2) + '%', cls: 'neg'},
   ];
   
   grid.innerHTML = items.map(i => {
