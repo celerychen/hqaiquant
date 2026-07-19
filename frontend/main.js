@@ -1112,6 +1112,22 @@ function updateAddedList(){
 }
 
 /* 渲染K线 */
+// 分钟线：检测午休时段(11:30-13:00)并在图上画阴影分隔带，避免被误认为数据缺失。
+// A股中午休市(11:30-13:00)本就无成交，属正常；用阴影+“午休”标签明确标出。
+function buildLunchMarkArea(dates){
+  if(currentPeriod==='day')return [];
+  const bands=[];
+  for(let i=0;i<dates.length-1;i++){
+    const t1=dates[i].slice(11), t2=dates[i+1].slice(11);   // 取 "HH:MM"
+    if(t1<='11:30' && t2>='13:00'){
+      bands.push([{xAxis:dates[i], itemStyle:{color:'rgba(139,148,158,0.10)'},
+        label:{show:bands.length===0, formatter:'午休', color:'#8b949e', fontSize:10, position:'insideTop'}},
+        {xAxis:dates[i+1]}]);
+    }
+  }
+  return bands;
+}
+
 function renderKline(data,code,signals){
   if(!data||!data.length)return;
   const last=data[data.length-1],prev=data[data.length-2]||last;
@@ -1135,6 +1151,7 @@ function renderKline(data,code,signals){
   document.getElementById('stockChange').textContent=(isUp?'+':'')+pct.toFixed(2)+'%';
   document.getElementById('stockChange').style.color=isUp?'#f85149':'#3fb950';
   const dates=data.map(d=>d.date);
+  const lunchBands=buildLunchMarkArea(dates);   // 分钟线午休阴影
   // 涨停紫色、跌停青色，普通涨跌沿用全局红绿色
   const ohlc=data.map((d,i)=>{
     const val=[d.open,d.close,d.low,d.high];
@@ -1200,7 +1217,8 @@ function renderKline(data,code,signals){
     yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
     dataZoom:makeDataZoom(),
     series:[
-      {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'}},
+      {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'},
+        markArea:lunchBands.length?{silent:true,data:lunchBands}:undefined},
       ...ov,
       ...(buyM.length?[{name:'买入',type:'scatter',symbol:'triangle',symbolSize:12,data:buyM,itemStyle:{color:'#f85149'},tooltip:{formatter:p=>'买入信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
       ...(sellM.length?[{name:'卖出',type:'scatter',symbol:'triangle',symbolRotate:180,data:sellM,itemStyle:{color:'#3fb950'},tooltip:{formatter:p=>'卖出信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
@@ -1432,8 +1450,10 @@ function renderKlineOverlay(){if(currentKlineData.length)renderKline(currentKlin
 function renderVolume(data){
   const dates=data.map(d=>d.date);
   const vols=data.map(d=>({value:d.volume,itemStyle:{color:d.close>=d.open?'#f85149':'#3fb950'}}));
+  const volLunchBands=buildLunchMarkArea(dates);   // 分钟线午休阴影(与K线一致)
 
-  const series=[{type:'bar',data:vols,name:'成交量',barWidth:'95%'}];
+  const series=[{type:'bar',data:vols,name:'成交量',barWidth:'95%',
+    markArea:volLunchBands.length?{silent:true,data:volLunchBands}:undefined}];
 
   // 放量箭头：当日成交量 >= 前一日 1.4 倍时，在成交量柱顶部标记三角形箭头
   const surgeFlags=data.map((d,i)=>{
