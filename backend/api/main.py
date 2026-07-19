@@ -7,6 +7,7 @@ import re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 import numpy as np
+import pandas as pd
 import threading
 from threading import Thread, Event, Lock
 from datetime import datetime
@@ -328,44 +329,67 @@ async def get_kline(
 
 class IndicatorRequest(BaseModel):
     code: str
-    indicator: str          # MA / MACD / RSI / BOLL / KDJ / EMA / VOL
+    indicator: str          # MA / MACD / RSI / BOLL / KDJ / EMA / VOL / CHAN / ZIGZAG ...
     params: dict = {}
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     limit: int = 500
     source: str = "csv"      # csv / tdx
+    period: str = "day"      # day / min5 / min15 / min30 / min60
+    adjust: str = "qfq"      # qfq 前复权 / hfq 后复权 / noright 不复权
 
 
 @app.post("/api/indicator")
 async def get_indicator(req: IndicatorRequest):
     """
-    计算技术指标并返回结果
+    计算技术指标并返回结果（日线 / 分钟线 / 前后复权 均支持）
     """
     try:
-        # 1. 加载数据：所有指标（含 CHAN 缠论）均在「全量数据（股票第一根
-        #    K 线起）」上计算，再按日期/limit 切片返回可见窗口。
-        #    缠论是递归结构，起点对 笔/线段/中枢/买卖点 的划分极度敏感：用
-        #    截断窗口算会导致买点随可见区间剧烈漂移（"更多数据反而更少买点"）。
-        #    故必须全量算，再截取——界面只展示已算好的结果。
-        df = load_stock(req.code, limit=None, source=req.source)
+        period = req.period or "day"
+        adjust = req.adjust or "qfq"
+
+        # 1. 加载数据：所有指标（含 CHAN 缠论）均在「全量数据（第一根 K 线起）」
+        #    上计算，再按日期/limit 切片返回可见窗口。缠论为递归结构，起点对
+        #    笔/线段/中枢/买卖点划分极敏感，必须全量算再截取。
+        #    - tdx + 非日线：走分钟线缓存/聚合，支持复权
+        #    - 其余：日线（load_stock 已支持 adjust 复权）
+        if req.source == "tdx" and period != "day":
+            from backend.core.tdx_source import get_kline_minute
+            df = get_kline_minute(req.code, period=period, adjust=adjust, limit=None)
+            df["date"] = pd.to_datetime(df["date"])   # 还原 datetime 供指标计算
+        else:
+            df = load_stock(req.code, limit=None, source=req.source, adjust=adjust)
         if df.empty:
             raise HTTPException(status_code=404, detail=f"股票 {req.code} 无数据")
 
-        # 2. 基于全量数据计算指标（MA20 从第20根K线起就有值）
-        result = IndicatorRegistry.create(req.indicator, df, req.params)
+        # 2. 基于全量数据计算指标；注入 period/adjust/code 供缠论按级别选
+        #    KL_TYPE / autype（其它指标忽略这些额外参数）
+        params = dict(req.params or {})
+        params.setdefault("period", period)
+        params.setdefault("adjust", adjust)
+        params.setdefault("code", req.code)
+        result = IndicatorRegistry.create(req.indicator, df, params)
 
-        # 3. 再按日期过滤
+        # 3. 按日期过滤（统一用 datetime 比较，分钟线含时分）
+        sd = pd.to_datetime(result["date"])
+        mask = pd.Series(True, index=result.index)
         if req.start_date:
-            result = result[result["date"] >= req.start_date]
+            mask &= (sd >= pd.Timestamp(req.start_date))
         if req.end_date:
-            result = result[result["date"] <= req.end_date]
+            mask &= (sd <= pd.Timestamp(req.end_date))
+        result = result[mask]
 
         # 4. 截断到 limit（仅在没有指定日期范围时使用）
         result = result.sort_values("date").reset_index(drop=True)
         if not (req.start_date or req.end_date):
             result = result.tail(req.limit)
 
-        result["date"] = result["date"].astype(str).str[:10]
+        # 5. 日期格式化：分钟线保留时分，日线仅日期
+        if period == "day":
+            result["date"] = result["date"].astype(str).str[:10]
+        else:
+            result["date"] = pd.to_datetime(result["date"]).dt.strftime("%Y-%m-%d %H:%M")
+
         # 数值列保留 4 位小数
         for col in result.select_dtypes(include="number").columns:
             result[col] = result[col].round(4)
@@ -374,6 +398,8 @@ async def get_indicator(req: IndicatorRequest):
         return {
             "code": req.code,
             "indicator": req.indicator,
+            "period": period,
+            "adjust": adjust,
             "params": req.params,
             "data": result.to_dict(orient="records"),
         }

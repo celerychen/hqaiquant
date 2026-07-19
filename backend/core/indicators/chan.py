@@ -46,21 +46,48 @@ from Common.CTime import CTime                           # noqa: E402
 from KLine.KLine_Unit import CKLine_Unit                  # noqa: E402
 
 
-def _fmt_date(s) -> str:
-    """把 date 列（"YYYY-MM-DD" 或 Timestamp）规整成 "YYYY-MM-DD"。"""
-    return str(s)[:10]
+# 周期 -> 缠论 KL_TYPE（分钟线按级别计算笔/线段/中枢）
+_KL_MAP = {
+    "day": KL_TYPE.K_DAY,
+    "min5": KL_TYPE.K_5M,
+    "min15": KL_TYPE.K_15M,
+    "min30": KL_TYPE.K_30M,
+    "min60": KL_TYPE.K_60M,
+}
+# 复权 -> 缠论 AUTYPE
+_AU_MAP = {
+    "qfq": AUTYPE.QFQ,
+    "hfq": AUTYPE.HFQ,
+    "noright": AUTYPE.NONE,
+}
 
 
-def _fmt_time(t) -> str:
-    """CTime -> "YYYY-MM-DD"。"""
-    return f"{t.year:04d}-{t.month:02d}-{t.day:02d}"
+def _fmt_date(s, period: str = "day") -> str:
+    """把 date 列（Timestamp）规整成字符串。日线 "YYYY-MM-DD"，分钟线带时分。"""
+    ts = pd.to_datetime(s)
+    if period == "day":
+        return ts.strftime("%Y-%m-%d")
+    return ts.strftime("%Y-%m-%d %H:%M")
 
 
-def _row_to_klu(r) -> CKLine_Unit:
-    """DataFrame 的一行 -> CKLine_Unit。"""
-    d = _fmt_date(getattr(r, "date"))
+def _fmt_time(t, period: str = "day") -> str:
+    """CTime -> 字符串。日线 "YYYY-MM-DD"，分钟线带时分。"""
+    if period == "day":
+        return f"{t.year:04d}-{t.month:02d}-{t.day:02d}"
+    return f"{t.year:04d}-{t.month:02d}-{t.day:02d} {t.hour:02d}:{t.minute:02d}"
+
+
+def _row_to_klu(r, period: str = "day") -> CKLine_Unit:
+    """DataFrame 的一行 -> CKLine_Unit。分钟线解析时分写入 CTime。"""
+    d = _fmt_date(getattr(r, "date"), period)
     y, mo, da = int(d[0:4]), int(d[5:7]), int(d[8:10])
-    t = CTime(y, mo, da, 0, 0)
+    hh, mm = 0, 0
+    if period != "day":
+        parts = d.split(" ")
+        if len(parts) > 1:
+            ph, pm = parts[1].split(":")
+            hh, mm = int(ph), int(pm)
+    t = CTime(y, mo, da, hh, mm)
     kl_dict = {
         DATA_FIELD.FIELD_TIME: t,
         DATA_FIELD.FIELD_OPEN: float(getattr(r, "open")),
@@ -104,13 +131,17 @@ class ChanIndicator(BaseIndicator):
     def compute(self, df: pd.DataFrame, params: dict) -> pd.DataFrame:
         zhongshu_combine = bool(params.get("zhongshu_combine", True))
         show_signals = bool(params.get("show_signals", True))
+        period = params.get("period", "day")
+        adjust = params.get("adjust", "qfq")
+        kl_type = _KL_MAP.get(period, KL_TYPE.K_DAY)
+        au_type = _AU_MAP.get(adjust, AUTYPE.QFQ)
 
-        # 1) DataFrame -> CKLine_Unit 列表
-        klus = [_row_to_klu(r) for r in df.itertuples(index=False)]
+        # 1) DataFrame -> CKLine_Unit 列表（分钟线解析时分）
+        klus = [_row_to_klu(r, period) for r in df.itertuples(index=False)]
         if not klus:
             raise ValueError("缠论计算失败：输入 K 线为空")
 
-        # 2) 构造 CChan（单级别：仅日线）。
+        # 2) 构造 CChan（单级别，按 period 选 KL_TYPE / 按 adjust 选 autype）。
         #    trigger_step=True 避免触发网络数据获取；随后用 trigger_load
         #    直接喂入内存中的 K 线，并手动调用 cal_seg_and_zs() 完成
         #    线段 / 中枢 / 买卖点的计算。
@@ -120,18 +151,18 @@ class ChanIndicator(BaseIndicator):
         })
         chan = CChan(
             code=str(params.get("code", "CHAN")),
-            lv_list=[KL_TYPE.K_DAY],
+            lv_list=[kl_type],
             config=conf,
-            autype=AUTYPE.QFQ,
+            autype=au_type,
         )
-        chan.trigger_load({KL_TYPE.K_DAY: klus})
+        chan.trigger_load({kl_type: klus})
         chan[0].cal_seg_and_zs()
 
         kl = chan[0]
 
         # 3) 组装结果 DataFrame（列结构与前端渲染完全兼容）
         result = pd.DataFrame({
-            "date": [_fmt_date(d) for d in df["date"].tolist()],
+            "date": [_fmt_date(d, period) for d in df["date"].tolist()],
         })
         result["chan_line"] = None
         result["seg_line"] = None
@@ -164,8 +195,8 @@ class ChanIndicator(BaseIndicator):
                 ek = bi.get_end_klu()
             except Exception:
                 continue
-            for d, p in ((_fmt_time(bk.time), bi.get_begin_val()),
-                         (_fmt_time(ek.time), bi.get_end_val())):
+            for d, p in ((_fmt_time(bk.time, period), bi.get_begin_val()),
+                         (_fmt_time(ek.time, period), bi.get_end_val())):
                 ri = _row_for(d)
                 if ri is None:
                     continue
@@ -178,8 +209,8 @@ class ChanIndicator(BaseIndicator):
                 ek = seg.get_end_klu()
             except Exception:
                 continue
-            for d, p in ((_fmt_time(bk.time), seg.get_begin_val()),
-                         (_fmt_time(ek.time), seg.get_end_val())):
+            for d, p in ((_fmt_time(bk.time, period), seg.get_begin_val()),
+                         (_fmt_time(ek.time, period), seg.get_end_val())):
                 ri = _row_for(d)
                 if ri is None:
                     continue
@@ -189,8 +220,8 @@ class ChanIndicator(BaseIndicator):
         for idx, zs in enumerate(kl.zs_list):
             if zs.low >= zs.high:
                 continue  # 退化中枢（零高度）跳过
-            zs_begin = _fmt_time(zs.begin.time)
-            zs_end = _fmt_time(zs.end.time)
+            zs_begin = _fmt_time(zs.begin.time, period)
+            zs_end = _fmt_time(zs.end.time, period)
             # 单笔退化中枢（start==end，非标准缠论中枢）跳过，
             # 否则其 sid 与相邻中枢的 sid 可能落在同一天被覆盖，产生孤儿矩形
             if zs_begin == zs_end:
@@ -221,7 +252,7 @@ class ChanIndicator(BaseIndicator):
         # 3.3) 买卖点 -> signal（买点正、卖点负，与前端颜色约定一致）
         if show_signals:
             for bsp in kl.bs_point_lst.getSortedBspList():
-                ri = _row_for(_fmt_time(bsp.klu.time))
+                ri = _row_for(_fmt_time(bsp.klu.time, period))
                 if ri is None:
                     continue
                 code = _bsp_code(bsp)

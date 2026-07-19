@@ -3,6 +3,8 @@ const APP_VERSION="2026-07-10-autochan";
 let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
 let currentPeriod='day';  // day / min5 / min15 / min30 / min60
 let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
+// 前端内存缓存：key=code|period|adjust|limit|start|end -> API 完整响应。命中则不发网络请求，秒开。
+const klineCache = new Map();
 let addedIndicators=[];
 let currentSignals=[];
 let currentStrategy='boma';
@@ -597,10 +599,17 @@ async function loadKline(limit){
   updateAddedList();
   showLoading('加载K线数据...');
   try{
-    let url=API+'/api/kline/'+encodeURIComponent(code)+'?limit='+currentLimit+'&adjust='+currentAdjust+'&source='+currentSource+'&period='+currentPeriod;
-    if(start)url+='&start_date='+start;
-    if(end)url+='&end_date='+end;
-    const json=await fetchJSON(url);
+    const _key=[code,currentPeriod,currentAdjust,currentLimit,start,end].join('|');
+    let json;
+    if(klineCache.has(_key)){
+      json=klineCache.get(_key);                 // 前端缓存命中：跳过网络请求
+    }else{
+      let url=API+'/api/kline/'+encodeURIComponent(code)+'?limit='+currentLimit+'&adjust='+currentAdjust+'&source='+currentSource+'&period='+currentPeriod;
+      if(start)url+='&start_date='+start;
+      if(end)url+='&end_date='+end;
+      json=await fetchJSON(url);
+      klineCache.set(_key,json);
+    }
     currentKlineData=json.data;currentSignals=[];
     currentStockName=json.name||'';
     document.getElementById('chartToolbar').style.display='flex';
@@ -898,6 +907,7 @@ async function addIndicator(name){
           start_date:start||null,
           end_date:end||null,
           limit:currentLimit,
+          period:currentPeriod,
           adjust:currentAdjust,
           source:currentSource
         })
@@ -934,6 +944,7 @@ async function addIndicator(name){
           start_date:start||null,
           end_date:end||null,
           limit:currentLimit,
+          period:currentPeriod,
           adjust:currentAdjust,
           source:currentSource
         })
@@ -969,7 +980,7 @@ async function addIndicator(name){
   try{
     const start=document.getElementById('startDateInput').value.trim();
     const end=document.getElementById('endDateInput').value.trim();
-    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:name,params,start_date:start||null,end_date:end||null,limit:currentLimit,adjust:currentAdjust,source:currentSource})});
+    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:name,params,start_date:start||null,end_date:end||null,limit:currentLimit,period:currentPeriod,adjust:currentAdjust,source:currentSource})});
     const ind={name,params,data:json.data,key};
     addedIndicators.push(ind);
     updateAddedList();
@@ -994,7 +1005,7 @@ async function refreshIndicator(ind){
   const start=document.getElementById('startDateInput').value.trim();
   const end=document.getElementById('endDateInput').value.trim();
   try{
-    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:ind.name,params:ind.params,start_date:start||null,end_date:end||null,limit:currentLimit,adjust:currentAdjust,source:currentSource})});
+    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:ind.name,params:ind.params,start_date:start||null,end_date:end||null,limit:currentLimit,period:currentPeriod,adjust:currentAdjust,source:currentSource})});
     ind.data=json.data;
   }catch(e){console.warn('刷新指标失败',e);}
 }
