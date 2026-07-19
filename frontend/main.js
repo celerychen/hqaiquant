@@ -48,7 +48,7 @@ const COLORS = ['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
 function makeDataZoom() {
   return [
     { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, height: 14, bottom: 2, borderColor: '#30363d', backgroundColor: '#161b22', fillerColor: 'rgba(88,166,255,.15)', handleStyle: { color: '#58a6ff', borderColor: '#58a6ff' }, moveHandleStyle: { color: '#58a6ff' }, textStyle: { color: '#8b949e', fontSize: 10 } },
-    { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }
+    { type: 'inside', xAxisIndex: 0 }
   ];
 }
 
@@ -182,7 +182,7 @@ function initCharts(){
     var klineDz = makeDataZoom();
     var subDz = [
       { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false },
-      { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }
+      { type: 'inside', xAxisIndex: 0 }
     ];
 
     allCharts.forEach(function(c) {
@@ -218,17 +218,20 @@ function initCharts(){
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     var range = sharedZoom.end - sharedZoom.start;
+    var MIN_SPAN = 0.01;   // 可见范围最小跨度(百分比)：5分钟图约对应1~几根K线，日线由ECharts兜底到1根
     var newStart, newEnd;
     if (e.key === 'ArrowUp') {
-      // 放大：缩小可见范围
-      var zoomStep = Math.max(range * 0.15, 0.5);
-      newStart = Math.min(sharedZoom.start + zoomStep / 2, sharedZoom.end - 5);
-      newEnd   = Math.max(sharedZoom.end - zoomStep / 2, sharedZoom.start + 5);
+      // 放大：以当前中心收缩可见范围（去掉原 5% 硬下限，允许一直放到接近单根K线）
+      var newRange = Math.max(range * 0.85, MIN_SPAN);
+      var center = (sharedZoom.start + sharedZoom.end) / 2;
+      newStart = Math.max(0, center - newRange / 2);
+      newEnd   = Math.min(100, center + newRange / 2);
     } else if (e.key === 'ArrowDown') {
-      // 缩小：扩大可见范围
-      var zoomStep = Math.max(range * 0.15, 0.5);
-      newStart = Math.max(sharedZoom.start - zoomStep / 2, 0);
-      newEnd   = Math.min(sharedZoom.end + zoomStep / 2, 100);
+      // 缩小：以当前中心扩大可见范围
+      var newRange = Math.min(range / 0.85, 100);
+      var center = (sharedZoom.start + sharedZoom.end) / 2;
+      newStart = Math.max(0, center - newRange / 2);
+      newEnd   = Math.min(100, center + newRange / 2);
     } else if (e.key === 'ArrowLeft') {
       // 左移：显示更早的数据
       var shift = range * 0.05;
@@ -495,7 +498,7 @@ function renderIndicatorWindow(indName) {
       },
       splitLine: { lineStyle: { color: '#21262d' } }
     },
-    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }],
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
     series: series
   }, true);
 }
@@ -578,7 +581,7 @@ function renderEquityWindow() {
       },
       splitLine: { lineStyle: { color: '#21262d' } }
     },
-    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }],
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
     series: series
   }, true);
 }
