@@ -1112,20 +1112,47 @@ function updateAddedList(){
 }
 
 /* 渲染K线 */
-// 分钟线：检测午休时段(11:30-13:00)并在图上画阴影分隔带，避免被误认为数据缺失。
-// A股中午休市(11:30-13:00)本就无成交，属正常；用阴影+“午休”标签明确标出。
-function buildLunchMarkArea(dates){
+// 分钟线：检测涨停封板造成的K线空缺，在涨停价画水平直线把空缺连起来。
+// 涨停封死时无成交，通达信可能不生成某些分钟bar，导致K线在涨停价处断裂出现空缺。
+// 检测：当日最高价 H 被连续多根 bar 的 close 封住(close==H 且 high==H)即视为封板，
+// 在封板区间 [首根, 末根] 画水平直线（自然横跨缺失 bar 造成的空缺）。
+function currentPeriodMin(){
+  const m=/min(\d+)/.exec(currentPeriod||'');
+  return m?+m[1]:5;
+}
+function buildLimitUpLines(data){
   if(currentPeriod==='day')return [];
-  const bands=[];
-  for(let i=0;i<dates.length-1;i++){
-    const t1=dates[i].slice(11), t2=dates[i+1].slice(11);   // 取 "HH:MM"
-    if(t1<='11:30' && t2>='13:00'){
-      bands.push([{xAxis:dates[i], itemStyle:{color:'rgba(139,148,158,0.10)'},
-        label:{show:bands.length===0, formatter:'午休', color:'#8b949e', fontSize:10, position:'insideTop'}},
-        {xAxis:dates[i+1]}]);
+  const lines=[];
+  const byDay={};
+  data.forEach(d=>{const day=d.date.slice(0,10);(byDay[day]=byDay[day]||[]).push(d);});
+  for(const day in byDay){
+    const arr=byDay[day];
+    let H=-1; arr.forEach(d=>{if(d.high>H)H=d.high;});
+    const open0=arr[0].open;
+    if(H<=open0*1.04)continue;             // 涨幅不足4%不视作封板候选（排除高位横盘）
+    let seg=[];
+    const pushSeg=()=>{
+      if(seg.length>=2){                   // 至少连续2根封板才画（排除偶发触板）
+        const s=seg[0], e=seg[seg.length-1];
+        const isFirst=lines.length===0;
+        lines.push([
+          {coord:[s.date,H], lineStyle:{color:'#bc8cff',width:1.5}},
+          {coord:[e.date,H], lineStyle:{color:'#bc8cff',width:1.5},
+            label:{show:isFirst, formatter:'涨停 '+H.toFixed(2), color:'#bc8cff', fontSize:10, position:'end'}}
+        ]);
+      }
+      seg=[];
+    };
+    for(let i=0;i<arr.length;i++){
+      const d=arr[i];
+      const locked=Math.abs(d.close-H)<0.005 && Math.abs(d.high-H)<0.005;
+      // 相邻封板bar时间差>周期说明中间缺失bar(空缺)，但价同、线本就该跨过，不截断seg
+      if(locked)seg.push(d);
+      else pushSeg();
     }
+    pushSeg();
   }
-  return bands;
+  return lines;
 }
 
 function renderKline(data,code,signals){
@@ -1151,7 +1178,7 @@ function renderKline(data,code,signals){
   document.getElementById('stockChange').textContent=(isUp?'+':'')+pct.toFixed(2)+'%';
   document.getElementById('stockChange').style.color=isUp?'#f85149':'#3fb950';
   const dates=data.map(d=>d.date);
-  const lunchBands=buildLunchMarkArea(dates);   // 分钟线午休阴影
+  const limitLines=buildLimitUpLines(data);   // 分钟线涨停封板水平直线
   // 涨停紫色、跌停青色，普通涨跌沿用全局红绿色
   const ohlc=data.map((d,i)=>{
     const val=[d.open,d.close,d.low,d.high];
@@ -1218,7 +1245,7 @@ function renderKline(data,code,signals){
     dataZoom:makeDataZoom(),
     series:[
       {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'},
-        markArea:lunchBands.length?{silent:true,data:lunchBands}:undefined},
+        markLine:limitLines.length?{silent:true,symbol:'none',data:limitLines}:undefined},
       ...ov,
       ...(buyM.length?[{name:'买入',type:'scatter',symbol:'triangle',symbolSize:12,data:buyM,itemStyle:{color:'#f85149'},tooltip:{formatter:p=>'买入信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
       ...(sellM.length?[{name:'卖出',type:'scatter',symbol:'triangle',symbolRotate:180,data:sellM,itemStyle:{color:'#3fb950'},tooltip:{formatter:p=>'卖出信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
@@ -1450,10 +1477,8 @@ function renderKlineOverlay(){if(currentKlineData.length)renderKline(currentKlin
 function renderVolume(data){
   const dates=data.map(d=>d.date);
   const vols=data.map(d=>({value:d.volume,itemStyle:{color:d.close>=d.open?'#f85149':'#3fb950'}}));
-  const volLunchBands=buildLunchMarkArea(dates);   // 分钟线午休阴影(与K线一致)
 
-  const series=[{type:'bar',data:vols,name:'成交量',barWidth:'95%',
-    markArea:volLunchBands.length?{silent:true,data:volLunchBands}:undefined}];
+  const series=[{type:'bar',data:vols,name:'成交量',barWidth:'95%'}];
 
   // 放量箭头：当日成交量 >= 前一日 1.4 倍时，在成交量柱顶部标记三角形箭头
   const surgeFlags=data.map((d,i)=>{
