@@ -117,6 +117,19 @@ def _is_index(code: str) -> bool:
     return any(num.startswith(pfx) for pfx in INDEX_PREFIXES.get(market, ()))
 
 
+# 仅股票存在复权因子；指数/基金/债券/B股等无复权意义，批量缓存应跳过。
+_STOCK_PREFIXES = {
+    "sh": ("600", "601", "603", "605", "688", "689", "900"),
+    "sz": ("000", "001", "002", "003", "300", "301"),
+}
+def _is_stock(code: str) -> bool:
+    m = re.match(r"^(sh|sz|bj)(\d+)$", code)
+    if not m:
+        return False
+    market, num = m.group(1), m.group(2)
+    return any(num.startswith(pfx) for pfx in _STOCK_PREFIXES.get(market, ()))
+
+
 def _normalize_code(code: str) -> str:
     return code.replace(".", "").lower()
 
@@ -314,7 +327,7 @@ def batch_cache_factors(codes: list = None) -> dict:
     global _batch_state
     root = get_config()["vipdoc_root"]
     if not codes:
-        codes = [c for c, _ in scan_stocks(root)]
+        codes = [c for c, _ in scan_stocks(root) if _is_stock(c)]  # 仅股票有复权因子
     total = len(codes)
     from datetime import datetime
     _batch_state = {"running": True, "done": 0, "total": total, "current": "",
