@@ -639,12 +639,15 @@ async function loadKline(limit){
     initCharts();
     renderKline(currentKlineData,currentStockName||code);
     renderVolume(currentKlineData);
-    // 用实际数据日期回填输入框（仅当用户未输入日期时）
+    // 用实际返回的K线日期范围回填输入框，使显示的起止日期始终与当前周期数据一致。
+    // 关键修复：原逻辑「仅当输入框为空才填」，导致切换周期后开始日期仍停在旧周期的值
+    // （例如日线 2023-01-01 切到分钟线，后端已 clamp 到 2024-09-09，但输入框不更新）。
     if(currentKlineData.length){
       const startInput=document.getElementById('startDateInput');
       const endInput=document.getElementById('endDateInput');
-      if(!startInput.value.trim())startInput.value=currentKlineData[0].date;
-      if(!endInput.value.trim())endInput.value=currentKlineData[currentKlineData.length-1].date;
+      const fmtDate=s=>(s||'').split(' ')[0];   // 分钟线带时间(YYYY-MM-DD HH:MM)，日期框只取日期部分
+      startInput.value=fmtDate(currentKlineData[0].date);
+      endInput.value=fmtDate(currentKlineData[currentKlineData.length-1].date);
     }
     toast((json.name||code)+' K线加载成功 ('+currentKlineData.length+'条)','success');
   }catch(e){toast(e.message,'error');}finally{hideLoading();}
