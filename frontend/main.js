@@ -1,6 +1,7 @@
 const API='';
 const APP_VERSION="2026-07-10-autochan";
 let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
+let currentPeriod='day';  // day / min5 / min15 / min30 / min60
 let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
 let addedIndicators=[];
 let currentSignals=[];
@@ -596,13 +597,21 @@ async function loadKline(limit){
   updateAddedList();
   showLoading('加载K线数据...');
   try{
-    let url=API+'/api/kline/'+encodeURIComponent(code)+'?limit='+currentLimit+'&adjust='+currentAdjust+'&source='+currentSource;
+    let url=API+'/api/kline/'+encodeURIComponent(code)+'?limit='+currentLimit+'&adjust='+currentAdjust+'&source='+currentSource+'&period='+currentPeriod;
     if(start)url+='&start_date='+start;
     if(end)url+='&end_date='+end;
     const json=await fetchJSON(url);
     currentKlineData=json.data;currentSignals=[];
     currentStockName=json.name||'';
     document.getElementById('chartToolbar').style.display='flex';
+    // 指数（无复权概念）：隐藏整组复权按钮；股票：恢复并显示并同步当前复权
+    const adjustGroup=document.getElementById('adjustGroup');
+    if(json.is_index){
+      adjustGroup.style.display='none';
+    }else{
+      adjustGroup.style.display='flex';
+      syncAdjustButtons();
+    }
     sharedZoom={start:0,end:100};
     // 隐藏所有副图窗口
     ['chart-slope','chart-macd','chart-macd-atr','chart-rsi','chart-kdj','chart-vol','chart-rsrs','chart-yz-volatility'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
@@ -623,7 +632,33 @@ async function loadKline(limit){
   }catch(e){toast(e.message,'error');}finally{hideLoading();}
 }
 
-function setAdjust(btn,adjust){document.querySelectorAll('.period-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');currentAdjust=adjust;loadKline();}
+function setAdjust(btn,adjust){
+  document.querySelectorAll('#adjustGroup .period-btn').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  currentAdjust=adjust;
+  loadKline();
+}
+function setPeriod(btn,period){
+  // 分钟线仅通达信源可用
+  if(currentSource!=='tdx' && period!=='day'){
+    toast('分钟线仅支持通达信数据源','error');
+    return;
+  }
+  document.querySelectorAll('#periodGroup .period-btn').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  currentPeriod=period;
+  loadKline();
+}
+function syncAdjustButtons(){
+  document.querySelectorAll('#adjustGroup .period-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.adjust===currentAdjust);
+  });
+}
+function syncPeriodButtons(){
+  document.querySelectorAll('#periodGroup .period-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.period===currentPeriod);
+  });
+}
 
 /* 数据源切换：离线CSV / 通达信vipdoc */
 function switchDataSource(src){
@@ -638,6 +673,8 @@ function switchDataSource(src){
   if(title)title.textContent=(src==='tdx')?'通达信数据加载':'离线数据加载';
   // 切换源时清空当前K线，避免误读
   currentKlineData=[];
+  // 离开通达信源时，分钟线不可用，回到日线
+  if(src!=='tdx'){ currentPeriod='day'; syncPeriodButtons(); }
   // 通达信标签：确保目录配置已拉取
   if(src==='tdx'){ fillTdxRootIfEmpty(); }
 }
@@ -1607,7 +1644,7 @@ async function runBomaBacktest() {
   // 重新加载全量K线数据（确保和回测数据范围一致）
   showLoading('正在加载全量K线数据...');
   try {
-    let url = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0' + '&source=' + currentSource;
+    let url = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0' + '&source=' + currentSource + '&period=' + currentPeriod;
     const _s = document.getElementById('startDateInput').value.trim();
     const _e = document.getElementById('endDateInput').value.trim();
     if (_s) url += '&start_date=' + _s;
@@ -1824,7 +1861,7 @@ async function displayBomaBacktestResult(result) {
         if (!currentCode) { hideLoading(); return toast('请先选择股票', 'error'); }
         
         // 加载全量K线数据（不传 start_date，从第一根K线开始）
-        let klineUrl = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0';
+        let klineUrl = API + '/api/kline/' + encodeURIComponent(currentCode) + '?adjust=' + currentAdjust + '&limit=0' + '&source=' + currentSource + '&period=' + currentPeriod;
         const _j = await fetchJSON(klineUrl);
         currentKlineData = _j.data;
         if (_j.name) currentStockName = _j.name;

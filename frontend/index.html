@@ -427,10 +427,19 @@
       <div class="stock-title" id="stockTitle">-</div>
       <div class="stock-price" id="stockPrice" style="margin-left:12px">-</div>
       <div class="stock-change" id="stockChange">-</div>
-      <div class="period-btns">
-        <button class="period-btn active" onclick="setAdjust(this,'qfq')">前复权</button>
-        <button class="period-btn" onclick="setAdjust(this,'hfq')">后复权</button>
-        <button class="period-btn" onclick="setAdjust(this,'noright')">不复权</button>
+      <div class="period-btns" id="periodWrap" style="gap:14px;">
+        <div id="periodGroup" style="display:flex;gap:4px;">
+          <button class="period-btn active" data-period="day" onclick="setPeriod(this,'day')">日</button>
+          <button class="period-btn" data-period="min5" onclick="setPeriod(this,'min5')">5分</button>
+          <button class="period-btn" data-period="min15" onclick="setPeriod(this,'min15')">15分</button>
+          <button class="period-btn" data-period="min30" onclick="setPeriod(this,'min30')">30分</button>
+          <button class="period-btn" data-period="min60" onclick="setPeriod(this,'min60')">60分</button>
+        </div>
+        <div id="adjustGroup" style="display:flex;gap:4px;">
+          <button class="period-btn active" data-adjust="qfq" onclick="setAdjust(this,'qfq')">前复权</button>
+          <button class="period-btn" data-adjust="hfq" onclick="setAdjust(this,'hfq')">后复权</button>
+          <button class="period-btn" data-adjust="noright" onclick="setAdjust(this,'noright')">不复权</button>
+        </div>
       </div>
     </div>
     

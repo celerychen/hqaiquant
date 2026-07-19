@@ -12,6 +12,7 @@ from threading import Thread, Event, Lock
 from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse
@@ -261,30 +262,60 @@ async def get_kline(
     end_date: Optional[str] = Query(None),
     limit: Optional[int] = Query(None),
     source: Optional[str] = Query("csv"),
+    period: Optional[str] = Query("day"),
+    adjust: Optional[str] = Query("qfq"),
 ):
     """
     返回 K 线 OHLCV 数据
     格式: [{date, open, high, low, close, volume, pctChg}, ...]
     source: "csv" 离线CSV源（默认）/ "tdx" 通达信vipdoc实时源
+    period: "day"(默认) / min5 / min15 / min30 / min60
+    adjust: "qfq" 前复权(默认) / "hfq" 后复权 / "noright" 不复权
     """
     from backend.core.data_fetcher import _normalize_code
     code = _normalize_code(code)
+    is_index = _is_index(code)
     try:
         # limit=None 或 limit<=0 时返回全量数据
         actual_limit = None if (start_date or end_date or not limit or limit <= 0) else limit
-        df = load_stock(code, start_date=start_date, end_date=end_date, limit=actual_limit, source=source)
+        if source == "tdx" and period and period != "day":
+            from backend.core.tdx_source import get_kline_minute
+            df = await run_in_threadpool(
+                get_kline_minute,
+                code, period=period, adjust=adjust,
+                start_date=start_date, end_date=end_date, limit=actual_limit,
+            )
+        else:
+            df = await run_in_threadpool(
+                load_stock,
+                code, start_date=start_date, end_date=end_date,
+                limit=actual_limit, adjust=adjust, source=source,
+            )
+        # 指数无复权概念：前端据此隐藏复权按钮
+        adjust_applied = "noright" if is_index else adjust
         if df.empty:
             raise HTTPException(status_code=404, detail=f"股票 {code} 无数据")
         cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
         cols = [c for c in cols if c in df.columns]
         records = df[cols].copy()
-        records["date"] = records["date"].astype(str).str[:10]
+        if period and period != "day":
+            records["date"] = records["date"].astype(str)        # 已是 "YYYY-MM-DD HH:MM"
+        else:
+            records["date"] = records["date"].astype(str).str[:10]
         for col in ["open", "high", "low", "close", "pctChg"]:
             if col in records.columns:
                 records[col] = records[col].round(3)
         records = records.replace({np.nan: None})
         stock_name = get_stock_name(code, source=source)
-        return {"code": code, "name": stock_name, "data": records.to_dict(orient="records")}
+        return {
+            "code": code,
+            "name": stock_name,
+            "data": records.to_dict(orient="records"),
+            "is_index": is_index,
+            "adjust_applied": adjust_applied,
+            "period": period or "day",
+            "source": source,
+        }
     except HTTPException:
         raise
     except Exception as e:

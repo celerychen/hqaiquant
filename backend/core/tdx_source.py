@@ -16,6 +16,7 @@ import json
 import time
 import threading
 import socket
+import struct
 from typing import Optional
 
 import numpy as np
@@ -25,7 +26,20 @@ CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_cache"
 CONFIG_FILE = os.path.join(CACHE_DIR, "tdx_config.json")
 NAME_FILE = os.path.join(CACHE_DIR, "stock_name_cache.json")
 ADJ_FILE = os.path.join(CACHE_DIR, "adjust_factors.json")  # 聚合复权因子（单文件，避免几千个小文件）
+MIN_CACHE_DIR = os.path.join(CACHE_DIR, "min_cache")          # 分钟线二进制缓存（每股票一个容器文件）
 BS_INTERVAL = 0.15  # baostock 请求间隔（限流）
+
+# 分钟线周期 / 复权 的二进制缓存编码
+PERIOD_CODE = {"min5": 1, "min15": 2, "min30": 3, "min60": 4}
+ADJ_CODE = {"noright": 0, "qfq": 1, "hfq": 2}
+# 单条记录定长 40 字节：date(int32 YYYYMMDD) + minute(int32 HH*60+MM)
+#   + open/high/low/close(float32×4) + amount(float64) + volume(float64)
+_REC_DTYPE = np.dtype([
+    ("date", "<i4"), ("minute", "<i4"),
+    ("open", "<f4"), ("high", "<f4"), ("low", "<f4"), ("close", "<f4"),
+    ("amount", "<f8"), ("volume", "<f8"),
+])
+_REC_SIZE = _REC_DTYPE.itemsize  # 40 字节/条
 
 # 复权因子聚合缓存（内存 + 单文件）
 _factor_cache = None
@@ -567,6 +581,274 @@ def get_kline(
     df = df.sort_values("date").reset_index(drop=True)
 
     # 只保留需要的列（顺序与离线源一致）
+    cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
+    cols = [c for c in cols if c in df.columns]
+    return df[cols]
+
+
+# ─────────────────────────────────────────────
+# 分钟线（.lc5）解析 / 聚合 / 复权 / 二进制缓存
+# ─────────────────────────────────────────────
+def parse_minute_file(code: str, root: str, reader=None) -> Optional[pd.DataFrame]:
+    """解析单只股票的 .lc5（5 分钟）文件，返回 datetime 索引的 BFQ DataFrame。无文件返回 None。"""
+    code = _normalize_code(code)
+    mkt = code[:2]
+    fpath = os.path.join(root, mkt, "fzline", code + ".lc5")
+    if not os.path.exists(fpath):
+        return None
+    try:
+        from pytdx.reader import TdxLCMinBarReader
+        if reader is None:
+            reader = TdxLCMinBarReader()
+        df = reader.get_df(fpath)
+    except Exception:
+        return None
+    if df is None or len(df) == 0:
+        return None
+    # get_df 返回 index=date(datetime64)，列 open/high/low/close/amount/volume
+    df = df.reset_index()
+    if "date" not in df.columns:
+        # 兼容 index 名不是 'date' 的情况
+        first = df.columns[0]
+        df.rename(columns={first: "date"}, inplace=True)
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values("date").reset_index(drop=True)
+    keep = [c for c in ["date", "open", "high", "low", "close", "amount", "volume"] if c in df.columns]
+    return df[keep]
+
+
+def aggregate_minute(bfq_df: pd.DataFrame, target_min: int) -> pd.DataFrame:
+    """
+    将 5 分钟 BFQ 聚合为 target_min（15/30/60）分钟。
+    按交易日分组，组内顺序每 K=target/5 根合成一根；顺序分组天然规避午休断点。
+    """
+    K = target_min // 5
+    df = bfq_df.sort_values("date").reset_index(drop=True)
+    df["_day"] = df["date"].dt.floor("D")
+    out = []
+    for _day, g in df.groupby("_day"):
+        g = g.reset_index(drop=True)
+        n = len(g)
+        i = 0
+        while i < n:
+            chunk = g.iloc[i:i + K]
+            last = chunk.iloc[-1]
+            out.append({
+                "date": last["date"],
+                "open": chunk.iloc[0]["open"],
+                "high": chunk["high"].max(),
+                "low": chunk["low"].min(),
+                "close": last["close"],
+                "amount": chunk["amount"].sum(),
+                "volume": chunk["volume"].sum(),
+            })
+            i += K
+    res = pd.DataFrame(out).sort_values("date").reset_index(drop=True)
+    return res[["date", "open", "high", "low", "close", "amount", "volume"]]
+
+
+def apply_adjust_minute(bfq_df: pd.DataFrame, factor_df: pd.DataFrame):
+    """分钟线复权：每根 bar 按其交易日查因子乘 OHLC，返回 (qfq_df, hfq_df)。"""
+    if factor_df is None or len(factor_df) == 0:
+        d = bfq_df.copy()
+        return d, d
+    f = factor_df.sort_values("dividOperateDate").reset_index(drop=True)
+    f_dates = f["dividOperateDate"].values
+    f_fore = f["foreAdjustFactor"].values
+    f_back = f["backAdjustFactor"].values
+    bar_day = bfq_df["date"].dt.floor("D").values
+    idx = np.clip(np.searchsorted(f_dates, bar_day, side="right") - 1, 0, len(f_dates) - 1)
+    qfq = bfq_df.copy()
+    hfq = bfq_df.copy()
+    for col in ("open", "high", "low", "close"):
+        qfq[col] = (bfq_df[col].values * f_fore[idx]).round(4)
+        hfq[col] = (bfq_df[col].values * f_back[idx]).round(4)
+    return qfq, hfq
+
+
+# ── 二进制缓存容器（每股票一个 .bin，内含多 (周期×复权) 分块）─────────────────
+def _df_to_records(df: pd.DataFrame) -> np.ndarray:
+    n = len(df)
+    arr = np.empty(n, dtype=_REC_DTYPE)
+    dt = df["date"]
+    arr["date"] = (dt.dt.year * 10000 + dt.dt.month * 100 + dt.dt.day).astype("<i4")
+    arr["minute"] = (dt.dt.hour * 60 + dt.dt.minute).astype("<i4")
+    for col in ("open", "high", "low", "close"):
+        arr[col] = df[col].values.astype("<f4")
+    arr["amount"] = df["amount"].values.astype("<f8")
+    arr["volume"] = df["volume"].values.astype("<f8")
+    return arr
+
+
+def _records_to_df(arr: np.ndarray) -> pd.DataFrame:
+    ymd = arr["date"].astype("int64")
+    minute = arr["minute"].astype("int64")
+    dates = pd.to_datetime(ymd.astype(str), format="%Y%m%d") + pd.to_timedelta(minute, unit="m")
+    return pd.DataFrame({
+        "date": dates,
+        "open": arr["open"].astype(float),
+        "high": arr["high"].astype(float),
+        "low": arr["low"].astype(float),
+        "close": arr["close"].astype(float),
+        "amount": arr["amount"].astype(float),
+        "volume": arr["volume"].astype(float),
+    })
+
+
+class MinCacheContainer:
+    MAGIC = b"TDM1"
+    VERSION = 1
+    HEADER = 32
+    TOC_ENTRY = 16
+
+    def __init__(self, code: str):
+        self.code = _normalize_code(code)
+        self.path = os.path.join(MIN_CACHE_DIR, self.code + ".bin")
+        self.entries = {}          # (pcode, acode) -> numpy 结构化数组
+        self._loaded = False
+
+    def _ensure_loaded(self):
+        if self._loaded:
+            return
+        self._loaded = True
+        self.entries = {}
+        if not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path, "rb") as f:
+                raw = f.read()
+        except Exception:
+            return
+        if len(raw) < self.HEADER:
+            return
+        if raw[0:4] != self.MAGIC or raw[4] != self.VERSION:
+            return
+        nent = struct.unpack_from("<H", raw, 6)[0]
+        for e in range(nent):
+            base = self.HEADER + e * self.TOC_ENTRY
+            if base + self.TOC_ENTRY > len(raw):
+                break
+            pcode, acode, _, cnt, off = struct.unpack_from("<BBHIQ", raw, base)
+            if off + cnt * _REC_SIZE > len(raw):
+                break
+            try:
+                arr = np.frombuffer(raw[off:off + cnt * _REC_SIZE],
+                                    dtype=_REC_DTYPE, count=cnt).copy()
+                self.entries[(pcode, acode)] = arr
+            except Exception:
+                continue
+
+    def get(self, period: str, adjust: str) -> Optional[pd.DataFrame]:
+        pcode = PERIOD_CODE.get(period, 1)
+        acode = ADJ_CODE.get(adjust, 0)
+        self._ensure_loaded()
+        arr = self.entries.get((pcode, acode))
+        if arr is None:
+            return None
+        return _records_to_df(arr)
+
+    def put(self, period: str, adjust: str, df: pd.DataFrame):
+        pcode = PERIOD_CODE.get(period, 1)
+        acode = ADJ_CODE.get(adjust, 0)
+        self._ensure_loaded()
+        self.entries[(pcode, acode)] = _df_to_records(df)
+        self._save()
+
+    def _save(self):
+        os.makedirs(MIN_CACHE_DIR, exist_ok=True)
+        items = sorted(self.entries.items(), key=lambda kv: (kv[0][0], kv[0][1]))
+        total_toc = len(items) * self.TOC_ENTRY
+        toc = bytearray()
+        body = bytearray()
+        for (pcode, acode), arr in items:
+            # body 区实际位于 header + 整个 toc 之后，故 off 用 total_toc（非累积 len(toc)）
+            off = self.HEADER + total_toc + len(body)
+            body += arr.tobytes()
+            toc += struct.pack("<BBHIQ", pcode, acode, 0, len(arr), off)
+        header = self.MAGIC + bytes([self.VERSION, 0]) + struct.pack("<H", len(items)) + b"\x00" * 24
+        raw = header + bytes(toc) + bytes(body)
+        tmp = self.path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, self.path)
+
+
+def get_kline_minute(
+    code: str,
+    period: str = "min5",
+    adjust: str = "qfq",
+    root: str = None,
+    start_date: str = None,
+    end_date: str = None,
+    limit: int = 750,
+) -> pd.DataFrame:
+    """
+    获取分钟线 K 线（5/15/30/60 分钟）。返回列：date, open, high, low, close, volume, pctChg
+    date 输出为 "YYYY-MM-DD HH:MM" 字符串。
+    指数（_is_index 命中）强制不复权，且归一化在查缓存前完成（保证缓存键永远是 noright）。
+    """
+    code = _normalize_code(code)
+    root = root or get_config()["vipdoc_root"]
+    if _is_index(code):
+        adjust = "noright"
+    if period not in PERIOD_CODE:
+        period = "min5"
+    minutes = {"min5": 5, "min15": 15, "min30": 30, "min60": 60}[period]
+
+    cont = MinCacheContainer(code)
+    # 1) 命中缓存（零计算）
+    cached = cont.get(period, adjust)
+    if cached is not None:
+        df = cached
+    else:
+        # 2) 取 5 分钟 BFQ（优先缓存，否则解析 .lc5）
+        bfq5 = cont.get("min5", "noright")
+        if bfq5 is None:
+            bfq5 = parse_minute_file(code, root)
+            if bfq5 is None or len(bfq5) == 0:
+                return pd.DataFrame()
+            cont.put("min5", "noright", bfq5)
+            bfq5 = cont.get("min5", "noright")
+        # 3) 聚合周期
+        if minutes == 5:
+            base = bfq5
+        else:
+            base = aggregate_minute(bfq5, minutes)
+        # 4) 复权
+        if adjust == "noright":
+            df = base
+        else:
+            last_date = base["date"].max().strftime("%Y-%m-%d")
+            factor_df = fetch_adjust_factors(code, last_date)
+            qfq, hfq = apply_adjust_minute(base, factor_df)
+            if adjust == "qfq":
+                df = qfq
+            elif adjust == "hfq":
+                df = hfq
+            else:
+                df = base
+            # 复权失败（无因子）优雅降级
+            if factor_df.empty and adjust in ("qfq", "hfq"):
+                df = base
+        cont.put(period, adjust, df)
+
+    # 5) 后处理：pctChg / 日期过滤 / limit / 字符串化
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    if "pctChg" not in df.columns and "close" in df.columns:
+        df["pctChg"] = df["close"].pct_change() * 100
+    if start_date:
+        filtered = df[df["date"] >= start_date]
+        if not filtered.empty:
+            df = filtered
+    if end_date:
+        filtered = df[df["date"] <= end_date]
+        if not filtered.empty:
+            df = filtered
+    if limit is not None:
+        df = df.tail(limit)
+    df = df.sort_values("date").reset_index(drop=True)
+    df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
     cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
     cols = [c for c in cols if c in df.columns]
     return df[cols]
