@@ -393,6 +393,43 @@ def batch_cache_factors(codes: list = None) -> dict:
     return _batch_state
 
 
+def is_factors_cached_today() -> dict:
+    """
+    检查离线复权因子是否已「今天完整缓存」。
+
+    判定：cache 文件的 updated_at 是今天，且所有本地股票均已被覆盖
+    （有因子且 query_end>=今天，或近期 no_factor 标记）。
+
+    返回 {"cached_today": bool, "updated_at": str, "covered": int, "total": int}
+    """
+    from datetime import datetime
+    root = get_config()["vipdoc_root"]
+    codes = [c for c, _ in scan_stocks(root) if _is_stock(c)]
+    total = len(codes)
+    if total == 0:
+        return {"cached_today": False, "updated_at": None, "covered": 0, "total": 0}
+    cache = _load_factor_cache()
+    today = _today_str()
+    updated_today = (cache.get("updated_at") or "")[:10] == today
+    covered = 0
+    for code in codes:
+        e = cache["stocks"].get(code)
+        if not e:
+            continue
+        if e.get("no_factor"):
+            since = e.get("no_factor_since") or ""
+            if since and (datetime.now() - datetime.strptime(since, "%Y-%m-%d")).days < 30:
+                covered += 1
+        elif e.get("query_end", "") >= today:
+            covered += 1
+    return {
+        "cached_today": bool(updated_today and covered == total),
+        "updated_at": cache.get("updated_at"),
+        "covered": covered,
+        "total": total,
+    }
+
+
 def get_batch_state() -> dict:
     return _batch_state
 
