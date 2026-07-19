@@ -1849,7 +1849,8 @@ async function runBomaOptimize() {
         code: currentCode,
         backtest_start: startDate,
         end_date: endDate,
-        top_n: 5
+        top_n: 5,
+        source: currentSource   // 必须显式传 tdx（否则后端默认 csv 无数据→空DataFrame→KeyError 'date'）
       })
     });
 
