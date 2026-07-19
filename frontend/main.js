@@ -1112,43 +1112,41 @@ function updateAddedList(){
 }
 
 /* 渲染K线 */
-// 分钟线：检测涨停封板造成的K线空缺，在涨停价画水平直线把空缺连起来。
-// 涨停封死时无成交，通达信可能不生成某些分钟bar，导致K线在涨停价处断裂出现空缺。
-// 检测：当日最高价 H 被连续多根 bar 的 close 封住(close==H 且 high==H)即视为封板，
-// 在封板区间 [首根, 末根] 画水平直线（自然横跨缺失 bar 造成的空缺）。
+// 分钟线：检测"价格恒定段"并在该价位画水平直线，把静止价格及其造成的K线空缺连起来。
+// 只要连续多根分钟bar的收盘价不变（涨停封板/跌停封板/一字板/极不活跃无成交都算），价格即静止；
+// 通达信对无成交的分钟可能不生成bar，导致K线在该价位断裂出现空缺，用水平直线跨过空缺。
 function currentPeriodMin(){
   const m=/min(\d+)/.exec(currentPeriod||'');
   return m?+m[1]:5;
 }
-function buildLimitUpLines(data){
+function buildFlatPriceLines(data){
   if(currentPeriod==='day')return [];
+  const eps=0.005;
   const lines=[];
   const byDay={};
   data.forEach(d=>{const day=d.date.slice(0,10);(byDay[day]=byDay[day]||[]).push(d);});
   for(const day in byDay){
     const arr=byDay[day];
-    let H=-1; arr.forEach(d=>{if(d.high>H)H=d.high;});
     const open0=arr[0].open;
-    if(H<=open0*1.04)continue;             // 涨幅不足4%不视作封板候选（排除高位横盘）
-    let seg=[];
+    let seg=[arr[0]];
     const pushSeg=()=>{
-      if(seg.length>=2){                   // 至少连续2根封板才画（排除偶发触板）
+      if(seg.length>=2){                   // 连续≥2根同价才画（排除偶发单根）
         const s=seg[0], e=seg[seg.length-1];
-        const isFirst=lines.length===0;
+        const price=s.close;
+        let color='#8b949e', tag='';       // 普通静止：灰，无线标签
+        if(price>=open0*1.095){color='#bc8cff';tag='涨停 ';}      // 涨停：紫
+        else if(price<=open0*0.905){color='#22d3ee';tag='跌停 ';}  // 跌停：青
         lines.push([
-          {coord:[s.date,H], lineStyle:{color:'#bc8cff',width:1.5}},
-          {coord:[e.date,H], lineStyle:{color:'#bc8cff',width:1.5},
-            label:{show:isFirst, formatter:'涨停 '+H.toFixed(2), color:'#bc8cff', fontSize:10, position:'end'}}
+          {coord:[s.date,price], lineStyle:{color,width:1.5}},
+          {coord:[e.date,price], lineStyle:{color,width:1.5},
+            label:{show:tag!=='', formatter:tag+price.toFixed(2), color, fontSize:10, position:'end'}}
         ]);
       }
       seg=[];
     };
-    for(let i=0;i<arr.length;i++){
-      const d=arr[i];
-      const locked=Math.abs(d.close-H)<0.005 && Math.abs(d.high-H)<0.005;
-      // 相邻封板bar时间差>周期说明中间缺失bar(空缺)，但价同、线本就该跨过，不截断seg
-      if(locked)seg.push(d);
-      else pushSeg();
+    for(let i=1;i<arr.length;i++){
+      if(Math.abs(arr[i].close-arr[i-1].close)<eps)seg.push(arr[i]); // 相邻同价→并入恒定段
+      else {pushSeg(); seg=[arr[i]];}                                // 价格变动→结束旧段，开新段
     }
     pushSeg();
   }
@@ -1178,7 +1176,7 @@ function renderKline(data,code,signals){
   document.getElementById('stockChange').textContent=(isUp?'+':'')+pct.toFixed(2)+'%';
   document.getElementById('stockChange').style.color=isUp?'#f85149':'#3fb950';
   const dates=data.map(d=>d.date);
-  const limitLines=buildLimitUpLines(data);   // 分钟线涨停封板水平直线
+  const flatLines=buildFlatPriceLines(data);   // 分钟线价格恒定水平直线
   // 涨停紫色、跌停青色，普通涨跌沿用全局红绿色
   const ohlc=data.map((d,i)=>{
     const val=[d.open,d.close,d.low,d.high];
@@ -1245,7 +1243,7 @@ function renderKline(data,code,signals){
     dataZoom:makeDataZoom(),
     series:[
       {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'},
-        markLine:limitLines.length?{silent:true,symbol:'none',data:limitLines}:undefined},
+        markLine:flatLines.length?{silent:true,symbol:'none',data:flatLines}:undefined},
       ...ov,
       ...(buyM.length?[{name:'买入',type:'scatter',symbol:'triangle',symbolSize:12,data:buyM,itemStyle:{color:'#f85149'},tooltip:{formatter:p=>'买入信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
       ...(sellM.length?[{name:'卖出',type:'scatter',symbol:'triangle',symbolRotate:180,data:sellM,itemStyle:{color:'#3fb950'},tooltip:{formatter:p=>'卖出信号<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}}]:[]),
