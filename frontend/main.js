@@ -1,3 +1,12 @@
+// 避免 localhost→IPv6(::1) 回退偶发 30s 超时：用 localhost/::1 打开时同源重定向到 127.0.0.1（直连 IPv4，无后端重启、无 CORS）
+(function(){
+  var h = location.hostname;
+  if (h === 'localhost' || h === '::1' || h === '[::1]') {
+    var port = location.port || (location.protocol === 'https:' ? '443' : '80');
+    var target = 'http://127.0.0.1:' + port + location.pathname + location.search;
+    if (location.href !== target) { location.replace(target); }
+  }
+})();
 const API='';
 const APP_VERSION="2026-07-10-autochan";
 let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
