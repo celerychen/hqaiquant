@@ -243,7 +243,7 @@ def _save_factor_cache():
         os.makedirs(CACHE_DIR, exist_ok=True)
         tmp = ADJ_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_factor_cache, f, ensure_ascii=False)
+            json.dump(_factor_cache, f, ensure_ascii=False, indent=2)
         os.replace(tmp, ADJ_FILE)
 
 
