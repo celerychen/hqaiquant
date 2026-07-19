@@ -217,6 +217,13 @@ def _today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
+def _next_day(date_str: str) -> str:
+    """'YYYY-MM-DD' -> 后一天 'YYYY-MM-DD'（用于增量查询起点）。"""
+    from datetime import datetime, timedelta
+    d = datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
 def _load_factor_cache() -> dict:
     """读取聚合复权因子缓存到内存（仅首次读盘，之后复用内存对象）。"""
     global _factor_cache, _factor_cache_loaded
@@ -331,7 +338,8 @@ def batch_cache_factors(codes: list = None) -> dict:
     total = len(codes)
     from datetime import datetime
     _batch_state = {"running": True, "done": 0, "total": total, "current": "",
-                    "last_code": "", "error": None, "started_at": _now_iso(), "stopped": False}
+                    "last_code": "", "error": None, "started_at": _now_iso(),
+                    "stopped": False, "updated_count": 0, "updated_codes": []}
     _batch_stop.clear()
 
     try:
@@ -361,20 +369,42 @@ def batch_cache_factors(codes: list = None) -> dict:
                     if not need:
                         continue
 
+                    # 增量起点：已有 query_end 则只查其后一天起的增量，
+                    # 否则（首次/缺失）从头查。复权因子历史不可变，无需重下。
+                    start_date = "1990-01-01"
+                    if entry and entry.get("query_end"):
+                        start_date = _next_day(entry["query_end"])
+
                     try:
                         bs_code = code[:2] + "." + code[2:]
-                        rs = bs.query_adjust_factor(code=bs_code, start_date="1990-01-01", end_date=last_all)
+                        rs = bs.query_adjust_factor(code=bs_code, start_date=start_date, end_date=last_all)
                         rows = []
                         if rs.error_code == "0":
                             while rs.next():
                                 r = rs.get_row_data()
                                 rows.append({"date": r[1], "fore": float(r[2]), "back": float(r[3])})
                         if rows:
+                            # 合并增量（按日期去重、排序），不覆盖已有历史
+                            old = entry.get("factors", []) if entry else []
+                            old_dates = {f["date"] for f in old}
+                            merged = list(old)
+                            for f in rows:
+                                if f["date"] not in old_dates:
+                                    merged.append(f)
+                                    old_dates.add(f["date"])
+                            merged.sort(key=lambda x: x["date"])
                             cache["stocks"][code] = {"has_factor": True, "query_end": last_all,
-                                                     "last_adjust": rows[-1]["date"], "factors": rows, "no_factor": False}
+                                                     "last_adjust": merged[-1]["date"],
+                                                     "factors": merged, "no_factor": False}
+                            _batch_state["updated_count"] += 1
+                            _batch_state["updated_codes"].append(code)
                         else:
-                            cache["stocks"][code] = {"has_factor": False, "no_factor": True,
-                                                     "no_factor_since": _today_str(), "factors": []}
+                            if entry and entry.get("query_end"):
+                                # 无新因子：仅推进 query_end 到今天，不动 factors
+                                cache["stocks"][code] = {**entry, "query_end": last_all}
+                            else:
+                                cache["stocks"][code] = {"has_factor": False, "no_factor": True,
+                                                         "no_factor_since": _today_str(), "factors": []}
                     except Exception as e:
                         _batch_state["last_error"] = str(e)
 
@@ -393,24 +423,34 @@ def batch_cache_factors(codes: list = None) -> dict:
     return _batch_state
 
 
-def is_factors_cached_today() -> dict:
+def is_factors_cache_fresh(max_age_days: int = 7) -> dict:
     """
-    检查离线复权因子是否已「今天完整缓存」。
+    检查离线复权因子缓存是否「足够新鲜、无需重复缓存」。
 
-    判定：cache 文件的 updated_at 是今天，且所有本地股票均已被覆盖
-    （有因子且 query_end>=今天，或近期 no_factor 标记）。
+    判定：cache 文件的 updated_at 距今不超过 max_age_days 天，且所有本地
+    股票均已被覆盖（有因子且 query_end>=今天，或近期 no_factor 标记）。
 
-    返回 {"cached_today": bool, "updated_at": str, "covered": int, "total": int}
+    复权因子只在极少数除权日出现且历史不可变，因此 7 天内的缓存几乎必然
+    仍完整，无需重新拉取。
+
+    返回 {"fresh": bool, "updated_at": str, "covered": int, "total": int, "age_days": int}
     """
     from datetime import datetime
     root = get_config()["vipdoc_root"]
     codes = [c for c, _ in scan_stocks(root) if _is_stock(c)]
     total = len(codes)
     if total == 0:
-        return {"cached_today": False, "updated_at": None, "covered": 0, "total": 0}
+        return {"fresh": False, "updated_at": None, "covered": 0, "total": 0, "age_days": None}
     cache = _load_factor_cache()
     today = _today_str()
-    updated_today = (cache.get("updated_at") or "")[:10] == today
+    updated_at = cache.get("updated_at") or ""
+    age_days = None
+    if updated_at:
+        try:
+            dt = datetime.strptime(updated_at[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            dt = datetime.strptime(updated_at[:10], "%Y-%m-%d")
+        age_days = (datetime.now() - dt).days
     covered = 0
     for code in codes:
         e = cache["stocks"].get(code)
@@ -422,11 +462,13 @@ def is_factors_cached_today() -> dict:
                 covered += 1
         elif e.get("query_end", "") >= today:
             covered += 1
+    fresh = bool(age_days is not None and age_days <= max_age_days and covered == total)
     return {
-        "cached_today": bool(updated_today and covered == total),
-        "updated_at": cache.get("updated_at"),
+        "fresh": fresh,
+        "updated_at": updated_at,
         "covered": covered,
         "total": total,
+        "age_days": age_days,
     }
 
 

@@ -235,15 +235,15 @@ async def cache_factors(payload: dict = {}):
     批量预拉取复权因子（后台任务），写聚合单文件，彻底离线用。
     可选 body: {"codes": ["sh600000", ...]}；不传则默认 vipdoc 全部本地股票。
     """
-    from backend.core.tdx_source import batch_cache_factors, get_batch_state, is_factors_cached_today
+    from backend.core.tdx_source import batch_cache_factors, get_batch_state, is_factors_cache_fresh
     import threading
     if get_batch_state().get("running"):
         return {"ok": False, "msg": "已有批量缓存任务在进行中", "state": get_batch_state()}
-    # 今天已完整缓存则提示，无需重复启动
-    st = is_factors_cached_today()
-    if st["cached_today"]:
+    # 缓存 7 天内已完整则提示，无需重复启动（因子稀疏、历史不可变）
+    st = is_factors_cache_fresh()
+    if st["fresh"]:
         return {"ok": False,
-                "msg": f"今天已缓存过（{st['updated_at']}），无需重复缓存",
+                "msg": f"复权因子已于 {st['updated_at']} 缓存（{st['age_days']}天前），7天内无需重复",
                 "state": st}
     codes = (payload or {}).get("codes")
     t = threading.Thread(target=batch_cache_factors, args=(codes,), daemon=True)
