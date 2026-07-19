@@ -1671,12 +1671,18 @@ document.addEventListener('DOMContentLoaded',()=>{
   initCharts();
   // 预填通达信 vipdoc 目录（若存在已保存配置则覆盖默认值）
   fillTdxRootIfEmpty();
+  // 默认数据源使用通达信 vipdoc（项目实际行情在 vipdoc，离线CSV默认无数据）
+  switchDataSource('tdx');
   // 自动加载（用于分享链接 / 截图校验）：?auto=CHAN&code=sh600000
   const _u=new URLSearchParams(location.search);
   const _auto=_u.get('auto');
   if(_auto){
     const _c=_u.get('code');
     if(_c){const _ci=document.getElementById('stockCodeInput');if(_ci)_ci.value=_c;}
+  }
+  // 初始化未选择任何标的时，默认显示上证指数（sh000001）
+  if(!document.getElementById('stockCodeInput').value.trim()){
+    document.getElementById('stockCodeInput').value='sh000001';
   }
   loadKline();
   if(_auto){
