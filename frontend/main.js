@@ -48,7 +48,7 @@ const COLORS = ['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
 function makeDataZoom() {
   return [
     { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, height: 14, bottom: 2, borderColor: '#30363d', backgroundColor: '#161b22', fillerColor: 'rgba(88,166,255,.15)', handleStyle: { color: '#58a6ff', borderColor: '#58a6ff' }, moveHandleStyle: { color: '#58a6ff' }, textStyle: { color: '#8b949e', fontSize: 10 } },
-    { type: 'inside', xAxisIndex: 0 }
+    { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }
   ];
 }
 
@@ -182,7 +182,7 @@ function initCharts(){
     var klineDz = makeDataZoom();
     var subDz = [
       { type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false },
-      { type: 'inside', xAxisIndex: 0 }
+      { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }
     ];
 
     allCharts.forEach(function(c) {
@@ -495,7 +495,7 @@ function renderIndicatorWindow(indName) {
       },
       splitLine: { lineStyle: { color: '#21262d' } }
     },
-    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }],
     series: series
   }, true);
 }
@@ -578,7 +578,7 @@ function renderEquityWindow() {
       },
       splitLine: { lineStyle: { color: '#21262d' } }
     },
-    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0 }],
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, start: sharedZoom.start, end: sharedZoom.end, show: false }, { type: 'inside', xAxisIndex: 0, zoom: 2.5, zoomOnMouseWheel: true, moveOnMouseWheel: false, preventDefaultMouseMove: true }],
     series: series
   }, true);
 }
