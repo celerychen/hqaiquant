@@ -9,6 +9,14 @@
 })();
 const API='';
 const APP_VERSION="2026-07-10-autochan";
+// SuperTrend 渲染版本戳：单带(close↔ST线)、A股红涨绿跌。改 SuperTrend 渲染后务必手动顶此戳，
+// 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
+const BUILD="st20260724b";
+console.log('[build]', BUILD, 'SuperTrend=单带(close↔ST线) 红涨绿跌');
+window.__BUILD__=BUILD;
+(function(){try{var t=document.createElement('div');t.id='buildTag';t.textContent='build:'+BUILD;
+  t.style.cssText='position:fixed;left:4px;bottom:2px;z-index:9999;font:10px monospace;color:#6e7681;opacity:.7;pointer-events:none;';
+  document.body.appendChild(t);}catch(e){}})();
 let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
 let currentPeriod='day';  // day / min5 / min15 / min30 / min60
 let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
