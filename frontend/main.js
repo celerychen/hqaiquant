@@ -1260,47 +1260,8 @@ function renderKline(data,code,signals){
     if(lb.type==='close_buy'||lb.type==='open_buy')userBuy.push([dates[di],data[di].high*1.02]);
     else userSell.push([dates[di],data[di].low*0.98]);
   });
-  chartKline.setOption({
-    backgroundColor:'#0d1117',animation:false,
-    tooltip:{
-      trigger:'axis',
-      axisPointer:{type:'cross'},
-      backgroundColor:'#161b22',
-      borderColor:'#30363d',
-      textStyle:{color:'#e6edf3',fontSize:12},
-      // K线 4 个价（开/收/低/高）+ 叠加的均线类指标（统一 2 位小数）
-      formatter:function(params){
-        if(!params || !Array.isArray(params) || !params.length)return '';
-        const xs=params[0].axisValue;
-        const cdl=params.find(p=>p.seriesType==='candlestick');
-        let html='<div style="margin-bottom:4px;color:#8b949e;">'+xs+'</div>';
-        if(cdl && cdl.dataIndex!==undefined){
-          const d=currentKlineData[cdl.dataIndex];
-          if(d){
-            html+='<div>开 <span style="float:right;margin-left:18px;">'+Number(d.open).toFixed(2)+'</span></div>'
-              +'<div>收 <span style="float:right;margin-left:18px;color:'+(d.close>=d.open?'#f85149':'#3fb950')+';">'+Number(d.close).toFixed(2)+'</span></div>'
-              +'<div>低 <span style="float:right;margin-left:18px;">'+Number(d.low).toFixed(2)+'</span></div>'
-              +'<div>高 <span style="float:right;margin-left:18px;">'+Number(d.high).toFixed(2)+'</span></div>';
-          }
-        }
-        // 叠加到 K 线的均线类指标（OV 列表中的 line）
-        for(const p of params){
-          if(p.seriesName==='SuperTrend')continue;   // 超级趋势线单独用自带 tooltip 渲染
-          if(p.seriesType!=='line'||p.data==null)continue;
-          const raw=Array.isArray(p.data)?p.data[1]:p.data;
-          const v=raw==null?'':Number(raw).toFixed(2);
-          const color=p.color||'#8b949e';
-          html+='<div><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+color+';margin-right:6px;vertical-align:middle;"></span>'+p.seriesName+' <span style="float:right;margin-left:18px;">'+v+'</span></div>';
-        }
-        return html;
-      }
-    },
-    legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:ov.map(s=>s.name)},
-    grid:{left:'60px',right:'60px',top:'12px',bottom:'48px'},
-    xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{show:false}},
-    yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
-    dataZoom:makeDataZoom(),
-    series:[
+  const seriesList=[
+
       {name:'K线',type:'candlestick',data:ohlc,itemStyle:{color:'#f85149',color0:'#3fb950',borderColor:'#f85149',borderColor0:'#3fb950'},
         markLine:flatLines.length?{silent:true,symbol:'none',data:flatLines}:undefined},
       ...ov,
@@ -1552,7 +1513,7 @@ function renderKline(data,code,signals){
         if(bandLong.area.length) series.push({
           name:'SuperTrend带', type:'line', data:bandLong.area, stack:'stb-long',
           symbol:'none', lineStyle:{opacity:0},
-          areaStyle:{color:'rgba(248,81,73,0.18)'},
+          areaStyle:{color:'rgba(248,81,73,0.28)'},
           tooltip:{show:false}, silent:true, z:3
         });
         // 空头段填充（绿 #3fb950 半透明）
@@ -1564,12 +1525,12 @@ function renderKline(data,code,signals){
         if(bandShort.area.length) series.push({
           name:'SuperTrend带', type:'line', data:bandShort.area, stack:'stb-short',
           symbol:'none', lineStyle:{opacity:0},
-          areaStyle:{color:'rgba(63,185,80,0.18)'},
+          areaStyle:{color:'rgba(63,185,80,0.28)'},
           tooltip:{show:false}, silent:true, z:3
         });
         if(stLineData.length) series.push({
           name:'SuperTrend', type:'line', data:stLineData, symbol:'none',
-          lineStyle:{width:2}, itemStyle:{color:'#8b949e'},
+          lineStyle:{width:2},
           connectNulls:true, z:11,
           tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}
         });
@@ -1585,18 +1546,51 @@ function renderKline(data,code,signals){
         });
         return series;
       }()):[])
-    ]
-  },{replaceMerge:['series','legend']});
-  // SuperTrend 单根线按趋势着色（多头红 #f85149 / 空头绿 #3fb950）。
-  // 必须用 visualMap 给「同一根」线分段着色，绝不可拆成两条独立 series（否则剧烈波动日会交叠/交叉）。
-  {
-    const _si=(chartKline.getOption().series||[]).findIndex(s=>s&&s.name==='SuperTrend');
-    if(_si>=0){
-      chartKline.setOption({visualMap:{show:false,type:'piecewise',dimension:2,seriesIndex:_si,pieces:[{value:1,color:'#f85149'},{value:-1,color:'#3fb950'}],outOfRange:{color:'#8b949e'}}},{replaceMerge:['visualMap']});
-    }else{
-      chartKline.setOption({visualMap:{show:false,seriesIndex:[],pieces:[]}},{replaceMerge:['visualMap']});
-    }
-  }
+  ];
+  const stIndex=seriesList.findIndex(s=>s&&s.name==='SuperTrend');
+  chartKline.setOption({
+    backgroundColor:'#0d1117',animation:false,
+    tooltip:{
+      trigger:'axis',
+      axisPointer:{type:'cross'},
+      backgroundColor:'#161b22',
+      borderColor:'#30363d',
+      textStyle:{color:'#e6edf3',fontSize:12},
+      // K线 4 个价（开/收/低/高）+ 叠加的均线类指标（统一 2 位小数）
+      formatter:function(params){
+        if(!params || !Array.isArray(params) || !params.length)return '';
+        const xs=params[0].axisValue;
+        const cdl=params.find(p=>p.seriesType==='candlestick');
+        let html='<div style="margin-bottom:4px;color:#8b949e;">'+xs+'</div>';
+        if(cdl && cdl.dataIndex!==undefined){
+          const d=currentKlineData[cdl.dataIndex];
+          if(d){
+            html+='<div>开 <span style="float:right;margin-left:18px;">'+Number(d.open).toFixed(2)+'</span></div>'
+              +'<div>收 <span style="float:right;margin-left:18px;color:'+(d.close>=d.open?'#f85149':'#3fb950')+';">'+Number(d.close).toFixed(2)+'</span></div>'
+              +'<div>低 <span style="float:right;margin-left:18px;">'+Number(d.low).toFixed(2)+'</span></div>'
+              +'<div>高 <span style="float:right;margin-left:18px;">'+Number(d.high).toFixed(2)+'</span></div>';
+          }
+        }
+        // 叠加到 K 线的均线类指标（OV 列表中的 line）
+        for(const p of params){
+          if(p.seriesName==='SuperTrend')continue;   // 超级趋势线单独用自带 tooltip 渲染
+          if(p.seriesType!=='line'||p.data==null)continue;
+          const raw=Array.isArray(p.data)?p.data[1]:p.data;
+          const v=raw==null?'':Number(raw).toFixed(2);
+          const color=p.color||'#8b949e';
+          html+='<div><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+color+';margin-right:6px;vertical-align:middle;"></span>'+p.seriesName+' <span style="float:right;margin-left:18px;">'+v+'</span></div>';
+        }
+        return html;
+      }
+    },
+    legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:ov.map(s=>s.name)},
+    grid:{left:'60px',right:'60px',top:'12px',bottom:'48px'},
+    xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{show:false}},
+    yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
+    dataZoom:makeDataZoom(),
+    series:seriesList,
+    visualMap:stIndex>=0?[{show:false,type:'piecewise',dimension:2,seriesIndex:stIndex,pieces:[{value:1,color:'#f85149'},{value:-1,color:'#3fb950'}],outOfRange:{color:'#8b949e'}}]:[]
+  },{replaceMerge:['series','legend','visualMap']});
 }
 
 function buildOverlay(klineData){
