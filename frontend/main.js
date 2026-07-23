@@ -1465,35 +1465,55 @@ function renderKline(data,code,signals){
       // ── SuperTrend（超级趋势）：轨道线 + 趋势填充带 + 翻转买卖标签 ──
       // 配色遵循 A 股惯例：多头=红(#f85149) / 空头=绿(#3fb950)，与美股相反
       ...(supertrendData&&supertrendData.length?(function(){
-        const stMap={}, dirMap={}, sigMap={}, closeMap={};
+        const stMap={}, dirMap={}, sigMap={};
         supertrendData.forEach(d=>{
           if(d.SUPERTREND!==null && d.SUPERTREND!==undefined) stMap[d.date]=d.SUPERTREND;
-          if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=d.SUPERTREND_DIR;
+          if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=Math.round(d.SUPERTREND_DIR);
           if(d.SUPERTREND_SIGNAL!==null && d.SUPERTREND_SIGNAL!==undefined) sigMap[d.date]=d.SUPERTREND_SIGNAL;
-          closeMap[d.date]=d.close;
         });
-        // 单根连续线：每点 [date, value, dir]，dir 由 visualMap 决定段色（多头红/空头绿）。
-        // 关键：必须是一根连续的线，绝不可拆成两条独立 series（否则剧烈波动日会交叠/交叉）。
-        const stLineData=dates.map(date=>{
+        // 单根连续线：按「连续同趋势段」切分为若干小段，每段一个 series、按趋势着色
+        // （多头=红 #f85149 / 空头=绿 #3fb950，A股惯例，与美股相反），
+        // 段与段在翻转处共享端点 → 连成一根连续线。用虚线(DotLine)避免与 K 线混淆。
+        // 不依赖 visualMap（此前 visualMap 渲染时机导致轨道线退化成灰白，且极端波动日两色打架）。
+        const stPts=dates.map(date=>{
           const v=stMap[date], dir=dirMap[date];
           if(v!==undefined && dir!==undefined) return [date, v, dir];
           return null;
         }).filter(Boolean);
-        // 趋势填充带：价格 ↔ 轨道（堆叠面积技巧：base=min(c,st) 透明，area=abs(c-st) 填充）。
-        // 按趋势分段着色：多头段红、空头段绿（A股惯例），不再统一为单色。
-        const mkBand=(dir)=>({
-          base: dates.map(date=>{
-            const c=closeMap[date], v=stMap[date], dd=dirMap[date];
-            if(c===undefined || v===undefined || dd!==dir) return null;
-            return [date, Math.min(c, v)];
-          }).filter(Boolean),
-          area: dates.map(date=>{
-            const c=closeMap[date], v=stMap[date], dd=dirMap[date];
-            if(c===undefined || v===undefined || dd!==dir) return null;
-            return [date, Math.abs(c - v)];
-          }).filter(Boolean)
-        });
-        const bandLong=mkBand(1), bandShort=mkBand(-1);
+        const runs=[]; let cur=null;
+        for(const pt of stPts){
+          if(!cur || pt[2]!==cur.dir){ if(cur) runs.push(cur); cur={dir:pt[2],pts:[pt]}; }
+          else cur.pts.push(pt);
+        }
+        if(cur) runs.push(cur);
+        for(let j=1;j<runs.length;j++){ runs[j].pts=[runs[j-1].pts[runs[j-1].pts.length-1], ...runs[j].pts]; }
+        const series=[];
+        for(const run of runs){
+          const col=run.dir===1?'#f85149':'#3fb950';
+          series.push({name:'SuperTrend',type:'line',data:run.pts,symbol:'none',
+            lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
+            tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
+        }
+        // 趋势填充带（参考可视化逻辑：自轨道线延伸至 K 线极端，而非 close↔线）：
+        //   上涨(dir=1,价在线下)：线(下轨)→K线最高，填红 rgba(248,81,73,0.22)
+        //   下跌(dir=-1,价在线上)：K线最低→线(上轨)，填绿 rgba(63,185,80,0.22)
+        const mkBand=(dir)=>{
+          const base=[], area=[];
+          for(const date of dates){
+            const v=stMap[date], dd=dirMap[date], di=d2i[date];
+            if(v===undefined || dd!==dir || di===undefined) continue;
+            const hi=data[di].high, lo=data[di].low;
+            if(dir===1){ base.push([date,v]); area.push([date,Math.abs(hi-v)]); }
+            else { base.push([date,lo]); area.push([date,Math.abs(v-lo)]); }
+          }
+          return {base,area};
+        };
+        const pushBand=(b,col)=>{
+          if(b.base.length) series.push({name:'SuperTrend带',type:'line',data:b.base,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{opacity:0},tooltip:{show:false},silent:true,z:3});
+          if(b.area.length) series.push({name:'SuperTrend带',type:'line',data:b.area,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{color:col},tooltip:{show:false},silent:true,z:3});
+        };
+        pushBand(mkBand(1),'rgba(248,81,73,0.22)');
+        pushBand(mkBand(-1),'rgba(63,185,80,0.22)');
         // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
         const stBuy=[], stSell=[];
         Object.keys(sigMap).forEach(date=>{
@@ -1502,37 +1522,6 @@ function renderKline(data,code,signals){
           if(di===undefined) return;
           if(s===1) stBuy.push([date, data[di].high*1.015]);
           else if(s===-1) stSell.push([date, data[di].low*0.985]);
-        });
-        const series=[];
-        // 多头段填充（红 #f85149 半透明）
-        if(bandLong.base.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandLong.base, stack:'stb-long',
-          symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
-          tooltip:{show:false}, silent:true, z:3
-        });
-        if(bandLong.area.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandLong.area, stack:'stb-long',
-          symbol:'none', lineStyle:{opacity:0},
-          areaStyle:{color:'rgba(248,81,73,0.28)'},
-          tooltip:{show:false}, silent:true, z:3
-        });
-        // 空头段填充（绿 #3fb950 半透明）
-        if(bandShort.base.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandShort.base, stack:'stb-short',
-          symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
-          tooltip:{show:false}, silent:true, z:3
-        });
-        if(bandShort.area.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandShort.area, stack:'stb-short',
-          symbol:'none', lineStyle:{opacity:0},
-          areaStyle:{color:'rgba(63,185,80,0.28)'},
-          tooltip:{show:false}, silent:true, z:3
-        });
-        if(stLineData.length) series.push({
-          name:'SuperTrend', type:'line', data:stLineData, symbol:'none',
-          lineStyle:{width:2},
-          connectNulls:true, z:11,
-          tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}
         });
         if(stBuy.length) series.push({
           name:'ST买', type:'scatter', symbol:'triangle', symbolSize:12, data:stBuy,
@@ -1547,7 +1536,6 @@ function renderKline(data,code,signals){
         return series;
       }()):[])
   ];
-  const stIndex=seriesList.findIndex(s=>s&&s.name==='SuperTrend');
   chartKline.setOption({
     backgroundColor:'#0d1117',animation:false,
     tooltip:{
@@ -1588,9 +1576,8 @@ function renderKline(data,code,signals){
     xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{show:false}},
     yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
     dataZoom:makeDataZoom(),
-    series:seriesList,
-    visualMap:stIndex>=0?[{show:false,type:'piecewise',dimension:2,seriesIndex:stIndex,pieces:[{value:1,color:'#f85149'},{value:-1,color:'#3fb950'}],outOfRange:{color:'#8b949e'}}]:[]
-  },{replaceMerge:['series','legend','visualMap']});
+    series:seriesList
+  },{replaceMerge:['series','legend']});
 }
 
 function buildOverlay(klineData){
