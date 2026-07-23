@@ -1518,17 +1518,21 @@ function renderKline(data,code,signals){
           if(v!==undefined && dir!==undefined) return [date, v, dir];
           return null;
         }).filter(Boolean);
-        // 趋势填充带：价格 ↔ 轨道（堆叠面积技巧：base=min(c,st) 透明，area=abs(c-st) 填充）
-        const bandBase=dates.map(date=>{
-          const c=closeMap[date], v=stMap[date];
-          if(c===undefined || v===undefined) return null;
-          return [date, Math.min(c, v)];
-        }).filter(Boolean);
-        const bandArea=dates.map(date=>{
-          const c=closeMap[date], v=stMap[date];
-          if(c===undefined || v===undefined) return null;
-          return [date, Math.abs(c - v)];
-        }).filter(Boolean);
+        // 趋势填充带：价格 ↔ 轨道（堆叠面积技巧：base=min(c,st) 透明，area=abs(c-st) 填充）。
+        // 按趋势分段着色：多头段红、空头段绿（A股惯例），不再统一为单色。
+        const mkBand=(dir)=>({
+          base: dates.map(date=>{
+            const c=closeMap[date], v=stMap[date], dd=dirMap[date];
+            if(c===undefined || v===undefined || dd!==dir) return null;
+            return [date, Math.min(c, v)];
+          }).filter(Boolean),
+          area: dates.map(date=>{
+            const c=closeMap[date], v=stMap[date], dd=dirMap[date];
+            if(c===undefined || v===undefined || dd!==dir) return null;
+            return [date, Math.abs(c - v)];
+          }).filter(Boolean)
+        });
+        const bandLong=mkBand(1), bandShort=mkBand(-1);
         // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
         const stBuy=[], stSell=[];
         Object.keys(sigMap).forEach(date=>{
@@ -1539,15 +1543,28 @@ function renderKline(data,code,signals){
           else if(s===-1) stSell.push([date, data[di].low*0.985]);
         });
         const series=[];
-        if(bandBase.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandBase, stack:'stb',
+        // 多头段填充（红 #f85149 半透明）
+        if(bandLong.base.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandLong.base, stack:'stb-long',
           symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
           tooltip:{show:false}, silent:true, z:3
         });
-        if(bandArea.length) series.push({
-          name:'SuperTrend带', type:'line', data:bandArea, stack:'stb',
+        if(bandLong.area.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandLong.area, stack:'stb-long',
           symbol:'none', lineStyle:{opacity:0},
-          areaStyle:{color:'rgba(88,166,255,0.12)'},
+          areaStyle:{color:'rgba(248,81,73,0.18)'},
+          tooltip:{show:false}, silent:true, z:3
+        });
+        // 空头段填充（绿 #3fb950 半透明）
+        if(bandShort.base.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandShort.base, stack:'stb-short',
+          symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
+          tooltip:{show:false}, silent:true, z:3
+        });
+        if(bandShort.area.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandShort.area, stack:'stb-short',
+          symbol:'none', lineStyle:{opacity:0},
+          areaStyle:{color:'rgba(63,185,80,0.18)'},
           tooltip:{show:false}, silent:true, z:3
         });
         if(stLineData.length) series.push({
