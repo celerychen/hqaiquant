@@ -1465,11 +1465,13 @@ function renderKline(data,code,signals){
       // ── SuperTrend（超级趋势）：轨道线 + 趋势填充带 + 翻转买卖标签 ──
       // 配色遵循 A 股惯例：多头=红(#f85149) / 空头=绿(#3fb950)，与美股相反
       ...(supertrendData&&supertrendData.length?(function(){
-        const stMap={}, dirMap={}, sigMap={};
+        const stMap={}, dirMap={}, sigMap={}, upMap={}, lowMap={};
         supertrendData.forEach(d=>{
           if(d.SUPERTREND!==null && d.SUPERTREND!==undefined) stMap[d.date]=d.SUPERTREND;
           if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=Math.round(d.SUPERTREND_DIR);
           if(d.SUPERTREND_SIGNAL!==null && d.SUPERTREND_SIGNAL!==undefined) sigMap[d.date]=d.SUPERTREND_SIGNAL;
+          if(d.SUPERTREND_UPPER!==null && d.SUPERTREND_UPPER!==undefined) upMap[d.date]=d.SUPERTREND_UPPER;
+          if(d.SUPERTREND_LOWER!==null && d.SUPERTREND_LOWER!==undefined) lowMap[d.date]=d.SUPERTREND_LOWER;
         });
         // 单根连续线：按「连续同趋势段」切分为若干小段，每段一个 series、按趋势着色
         // （多头=红 #f85149 / 空头=绿 #3fb950，A股惯例，与美股相反），
@@ -1494,27 +1496,29 @@ function renderKline(data,code,signals){
             lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
             tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
         }
-        // 趋势填充带：暂不绘制（用户反馈线与带叠加显得"渲染两次"），
-        // 保留注释以便后续按 CSDN 思路重新打开。当前仅保留轨道线 + 翻转标签。
-        /*
-        const mkBand=(dir)=>{
-          const base=[], area=[];
-          for(const date of dates){
-            const v=stMap[date], dd=dirMap[date], di=d2i[date];
-            if(v===undefined || dd!==dir || di===undefined) continue;
-            const hi=data[di].high, lo=data[di].low;
-            if(dir===1){ base.push([date,v]); area.push([date,Math.abs(hi-v)]); }
-            else { base.push([date,lo]); area.push([date,Math.abs(v-lo)]); }
-          }
-          return {base,area};
-        };
-        const pushBand=(b,col)=>{
-          if(b.base.length) series.push({name:'SuperTrend带',type:'line',data:b.base,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{opacity:0},tooltip:{show:false},silent:true,z:3});
-          if(b.area.length) series.push({name:'SuperTrend带',type:'line',data:b.area,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{color:col},tooltip:{show:false},silent:true,z:3});
-        };
-        pushBand(mkBand(1),'rgba(248,81,73,0.22)');
-        pushBand(mkBand(-1),'rgba(63,185,80,0.22)');
-        */
+        // 趋势通道带：上轨道(SUPERTREND_UPPER) 与 下轨道(SUPERTREND_LOWER) 之间的
+        // 「一个」通道，单色半透明。最终 SuperTrend 线落在其中一条轨道上，
+        // 通道带即两轨道之间的区域——这是单一 band 对象，绝不再拆成两条带去填色
+        // （此前把上/下轨道各渲染一次导致"两条带叠加"的观感）。
+        const bandBase=[], bandArea=[];
+        for(const date of dates){
+          const u=upMap[date], l=lowMap[date];
+          if(u===undefined || l===undefined) continue;
+          const top=Math.max(u,l), bot=Math.min(u,l);
+          bandBase.push([date, bot]);
+          bandArea.push([date, top-bot]);
+        }
+        if(bandBase.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandBase, stack:'stb',
+          symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
+          tooltip:{show:false}, silent:true, z:1
+        });
+        if(bandArea.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandArea, stack:'stb',
+          symbol:'none', lineStyle:{opacity:0},
+          areaStyle:{color:'rgba(120,144,180,0.16)'},
+          tooltip:{show:false}, silent:true, z:1
+        });
         // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
         const stBuy=[], stSell=[];
         Object.keys(sigMap).forEach(date=>{
