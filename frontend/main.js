@@ -1494,9 +1494,9 @@ function renderKline(data,code,signals){
             lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
             tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
         }
-        // 趋势填充带（参考可视化逻辑：自轨道线延伸至 K 线极端，而非 close↔线）：
-        //   上涨(dir=1,价在线下)：线(下轨)→K线最高，填红 rgba(248,81,73,0.22)
-        //   下跌(dir=-1,价在线上)：K线最低→线(上轨)，填绿 rgba(63,185,80,0.22)
+        // 趋势填充带：暂不绘制（用户反馈线与带叠加显得"渲染两次"），
+        // 保留注释以便后续按 CSDN 思路重新打开。当前仅保留轨道线 + 翻转标签。
+        /*
         const mkBand=(dir)=>{
           const base=[], area=[];
           for(const date of dates){
@@ -1514,6 +1514,7 @@ function renderKline(data,code,signals){
         };
         pushBand(mkBand(1),'rgba(248,81,73,0.22)');
         pushBand(mkBand(-1),'rgba(63,185,80,0.22)');
+        */
         // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
         const stBuy=[], stSell=[];
         Object.keys(sigMap).forEach(date=>{
