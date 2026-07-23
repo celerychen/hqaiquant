@@ -21,6 +21,7 @@ let chartKline=null,chartVolume=null,chartEquity=null;
 let chartSlope=null,chartMacd=null,chartMacdAtr=null,chartRsi=null,chartKdj=null,chartVol=null,chartRsrs=null,chartYzVolatility=null;
 let zigzagData=null;  // ZigZag 指标数据缓存
 let chanData=null;    // 缠论指标数据缓存
+let supertrendData=null; // SuperTrend 指标数据缓存
 let chanZsMode='peak'; // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
 var sharedZoom = { start: 0, end: 100 };
 var chartsInitialized = false;
@@ -608,6 +609,7 @@ async function loadKline(limit){
   addedIndicators=[];
   zigzagData=null;  // 重置 ZigZag 数据
   chanData=null;    // 重置缠论数据
+  supertrendData=null; // 重置 SuperTrend 数据
   updateAddedList();
   showLoading('加载K线数据...');
   try{
@@ -898,6 +900,10 @@ function getParams(name){
     p.show_signals=document.getElementById('param-CHAN-show_signals').checked;
     p.zs_mode=document.getElementById('param-CHAN-zs_mode').value||'peak';
   }
+  else if(name==='SUPERTREND'){
+    p.atr_period=parseInt(document.getElementById('param-SUPERTREND-atr_period').value)||10;
+    p.multiplier=parseFloat(document.getElementById('param-SUPERTREND-multiplier').value)||3.0;
+  }
   return p;
 }
 
@@ -977,6 +983,41 @@ async function addIndicator(name){
     return;  // 重要：不执行后面的通用逻辑
   }
 
+  // SuperTrend 指标特殊处理（叠加在K线图上：轨道线 + 趋势填充带 + 翻转买卖标签）
+  if(name==='SUPERTREND'){
+    showLoading('计算 SuperTrend 指标...');
+    try{
+      // 与缠论一致：后端在「全量数据（股票第一根K线起）」上计算，
+      // 再按当前可见窗口(start/end/limit)切片返回，保证与K线蜡烛日期一一对齐。
+      const start=document.getElementById('startDateInput').value.trim();
+      const end=document.getElementById('endDateInput').value.trim();
+      const json=await fetchJSON(API+'/api/indicator',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          code:currentCode,
+          indicator:name,
+          params:params,
+          start_date:start||null,
+          end_date:end||null,
+          limit:currentLimit,
+          period:currentPeriod,
+          adjust:currentAdjust,
+          source:currentSource
+        })
+      });
+      supertrendData=json.data;  // 保存 SuperTrend 数据
+      const key='SUPERTREND';
+      const existingIdx=addedIndicators.findIndex(i=>i.key===key);
+      if(existingIdx!==-1)addedIndicators.splice(existingIdx,1);
+      addedIndicators.push({name:'SUPERTREND',params,data:json.data,key});
+      updateAddedList();
+      renderKline(currentKlineData);  // 重新渲染K线图（会包含 SuperTrend 轨道/带/标签）
+      toast('SuperTrend 指标已添加','success');
+    }catch(e){toast(e.message,'error');}finally{hideLoading();}
+    return;  // 重要：不执行后面的通用逻辑
+  }
+
   // 如果同类型指标已存在，先删除旧指标（支持改参数后重新计算）
   const existingIdx=addedIndicators.findIndex(i=>i.name===name);
   if(existingIdx!==-1){
@@ -1042,6 +1083,12 @@ function removeIndicator(key){
     renderKline(currentKlineData);  // 重新渲染K线图（不再包含缠论）
     return;
   }
+  // 处理 SuperTrend 指标删除
+  if(removed && removed.name==='SUPERTREND'){
+    supertrendData=null;  // 清空 SuperTrend 数据
+    renderKline(currentKlineData);  // 重新渲染K线图（不再包含 SuperTrend）
+    return;
+  }
 
   // 根据删除的指标类型选择渲染方式
   if(removed && OVERLAY_INDICATORS.includes(removed.name)) {
@@ -1077,6 +1124,7 @@ function formatIndicatorParams(ind){
   }
   if(params.periods)return name+'(P'+params.periods.join(',')+')';
   if(params.period)return name+'(P'+params.period+')';
+  if(name==='SUPERTREND')return name+'(ATR'+params.atr_period+',Mult'+params.multiplier+')';
   return name+' '+JSON.stringify(params);
 }
 
@@ -1099,6 +1147,12 @@ function updateAddedList(){
       // 处理缠论删除
       if(removed.name==='CHAN'){
         chanData=null;
+        renderKline(currentKlineData);
+        return;
+      }
+      // 处理 SuperTrend 删除
+      if(removed.name==='SUPERTREND'){
+        supertrendData=null;
         renderKline(currentKlineData);
         return;
       }
@@ -1443,6 +1497,85 @@ function renderKline(data,code,signals){
         // 缠论买卖点文字始终显示（不隐藏），优先于"买区/卖区"，保证每个买卖点都清晰可见
         if(buyData.length) series.push({name:'缠论买点',type:'scatter',data:buyData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论买点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
         if(sellData.length) series.push({name:'缠论卖点',type:'scatter',data:sellData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论卖点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
+        return series;
+      }()):[]),
+      // ── SuperTrend（超级趋势）：轨道线 + 趋势填充带 + 翻转买卖标签 ──
+      // 配色遵循 A 股惯例：多头=红(#f85149) / 空头=绿(#3fb950)，与美股相反
+      ...(supertrendData&&supertrendData.length?(function(){
+        const stMap={}, upMap={}, lowMap={}, dirMap={}, sigMap={}, closeMap={};
+        supertrendData.forEach(d=>{
+          if(d.SUPERTREND!==null && d.SUPERTREND!==undefined) stMap[d.date]=d.SUPERTREND;
+          if(d.SUPERTREND_UPPER!==null && d.SUPERTREND_UPPER!==undefined) upMap[d.date]=d.SUPERTREND_UPPER;
+          if(d.SUPERTREND_LOWER!==null && d.SUPERTREND_LOWER!==undefined) lowMap[d.date]=d.SUPERTREND_LOWER;
+          if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=d.SUPERTREND_DIR;
+          if(d.SUPERTREND_SIGNAL!==null && d.SUPERTREND_SIGNAL!==undefined) sigMap[d.date]=d.SUPERTREND_SIGNAL;
+          closeMap[d.date]=d.close;
+        });
+        // 轨道线：多头段红、空头段绿（两色分离，connectNulls:false 保证不跨段连线）
+        const stUpData=dates.map(date=>{
+          const v=stMap[date], dir=dirMap[date];
+          if(v!==undefined && dir===1) return [date, v];
+          return null;
+        }).filter(Boolean);
+        const stDownData=dates.map(date=>{
+          const v=stMap[date], dir=dirMap[date];
+          if(v!==undefined && dir===-1) return [date, v];
+          return null;
+        }).filter(Boolean);
+        // 趋势填充带：价格 ↔ 轨道（堆叠面积技巧：base=min(c,st) 透明，area=abs(c-st) 填充）
+        const bandBase=dates.map(date=>{
+          const c=closeMap[date], v=stMap[date];
+          if(c===undefined || v===undefined) return null;
+          return [date, Math.min(c, v)];
+        }).filter(Boolean);
+        const bandArea=dates.map(date=>{
+          const c=closeMap[date], v=stMap[date];
+          if(c===undefined || v===undefined) return null;
+          return [date, Math.abs(c - v)];
+        }).filter(Boolean);
+        // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
+        const stBuy=[], stSell=[];
+        Object.keys(sigMap).forEach(date=>{
+          const s=sigMap[date];
+          const di=d2i[date];
+          if(di===undefined) return;
+          if(s===1) stBuy.push([date, data[di].high*1.015]);
+          else if(s===-1) stSell.push([date, data[di].low*0.985]);
+        });
+        const series=[];
+        if(bandBase.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandBase, stack:'stb',
+          symbol:'none', lineStyle:{opacity:0}, areaStyle:{opacity:0},
+          tooltip:{show:false}, silent:true, z:3
+        });
+        if(bandArea.length) series.push({
+          name:'SuperTrend带', type:'line', data:bandArea, stack:'stb',
+          symbol:'none', lineStyle:{opacity:0},
+          areaStyle:{color:'rgba(88,166,255,0.12)'},
+          tooltip:{show:false}, silent:true, z:3
+        });
+        if(stUpData.length) series.push({
+          name:'SuperTrend多', type:'line', data:stUpData, symbol:'none',
+          lineStyle:{color:'#f85149',width:2}, itemStyle:{color:'#f85149'},
+          connectNulls:false, z:11,
+          tooltip:{formatter:p=>'SuperTrend(多)<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}
+        });
+        if(stDownData.length) series.push({
+          name:'SuperTrend空', type:'line', data:stDownData, symbol:'none',
+          lineStyle:{color:'#3fb950',width:2}, itemStyle:{color:'#3fb950'},
+          connectNulls:false, z:11,
+          tooltip:{formatter:p=>'SuperTrend(空)<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}
+        });
+        if(stBuy.length) series.push({
+          name:'ST买', type:'scatter', symbol:'triangle', symbolSize:12, data:stBuy,
+          itemStyle:{color:'#f85149'}, z:13,
+          tooltip:{formatter:p=>'ST买（翻转做多）<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}
+        });
+        if(stSell.length) series.push({
+          name:'ST卖', type:'scatter', symbol:'triangle', symbolRotate:180, symbolSize:12, data:stSell,
+          itemStyle:{color:'#3fb950'}, z:13,
+          tooltip:{formatter:p=>'ST卖（翻转做空）<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}
+        });
         return series;
       }()):[])
     ]

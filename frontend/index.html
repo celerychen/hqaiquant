@@ -328,6 +328,24 @@
             </div>
           </div>
         </div>
+
+        <!-- ═══ SuperTrend（超级趋势） ═══ -->
+        <div class="indicator-group" id="group-SUPERTREND">
+          <div class="indicator-group-title" onclick="toggleGroup('SUPERTREND')">▸ SuperTrend 超级趋势</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible" id="params-SUPERTREND">
+              <div class="param-row">
+                <label>ATR周期</label>
+                <input type="number" id="param-SUPERTREND-atr_period" value="10" min="1" style="width:60px"/>
+              </div>
+              <div class="param-row">
+                <label>倍数Mult</label>
+                <input type="number" id="param-SUPERTREND-multiplier" value="3.0" step="0.1" style="width:60px"/>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('SUPERTREND')">添加 SuperTrend</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     <div class="sp-section">
