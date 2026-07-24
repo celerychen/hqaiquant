@@ -9,10 +9,10 @@
 })();
 const API='';
 const APP_VERSION="2026-07-10-autochan";
-// SuperTrend 渲染版本戳：参考图样式(阶梯ST线 + ST↔K线实体边缘色带)、A股红涨绿跌。改 SuperTrend 渲染后务必手动顶此戳，
+// SuperTrend 渲染版本戳：当前只画 ST 虚线(阶梯),条带/标签待逐步加。改 SuperTrend 渲染后务必手动顶此戳，
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724e";
-console.log('[build]', BUILD, 'SuperTrend=参考图样式(阶梯ST线+ST↔实体边缘带) 红涨绿跌');
+const BUILD="st20260724f";
+console.log('[build]', BUILD, 'SuperTrend=仅ST虚线(阶梯) 红涨绿跌');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
 (function(){try{var t=document.createElement('div');t.id='buildTag';t.textContent='build:'+BUILD;
@@ -1471,25 +1471,14 @@ function renderKline(data,code,signals){
         if(sellData.length) series.push({name:'缠论卖点',type:'scatter',data:sellData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论卖点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
         return series;
       }()):[]),
-      // ── SuperTrend（超级趋势）：轨道线 + 趋势填充带 + 翻转买卖标签 ──
-      // 配色遵循 A 股惯例：多头=红(#f85149) / 空头=绿(#3fb950)，与美股相反
-      // 可视化对齐参考图：阶梯状 ST 线 + 从 ST 线填到 K 线实体边缘的色带
+      // ── SuperTrend（超级趋势）：只画 ST 虚线（先确认线，条带/标签后续逐步加）──
+      // 配色 A 股：多头=红(#f85149) / 空头=绿(#3fb950)
       ...(supertrendData&&supertrendData.length?(function(){
-        const stMap={}, dirMap={}, sigMap={};
+        const stMap={}, dirMap={};
         supertrendData.forEach(d=>{
           if(d.SUPERTREND!==null && d.SUPERTREND!==undefined) stMap[d.date]=d.SUPERTREND;
           if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=Math.round(d.SUPERTREND_DIR);
-          if(d.SUPERTREND_SIGNAL!==null && d.SUPERTREND_SIGNAL!==undefined) sigMap[d.date]=d.SUPERTREND_SIGNAL;
         });
-        // K线实体边缘：上涨填到实体下沿 min(open,close)，下跌填到实体上沿 max(open,close)
-        const bodyFar=(date, dir)=>{
-          const di=d2i[date];
-          if(di===undefined || !data[di]) return undefined;
-          const o=data[di].open, c=data[di].close;
-          if(o===undefined || c===undefined) return undefined;
-          return dir===1 ? Math.min(o,c) : Math.max(o,c);
-        };
-        // 阶梯状单根 ST 线：按连续同趋势段切分，每段 step:'start'、按趋势着色
         const stPts=dates.map(date=>{
           const v=stMap[date], dir=dirMap[date];
           if(v!==undefined && dir!==undefined) return [date, v, dir];
@@ -1506,50 +1495,9 @@ function renderKline(data,code,signals){
         for(const run of runs){
           const col=run.dir===1?'#f85149':'#3fb950';
           series.push({name:'SuperTrend',type:'line',data:run.pts,symbol:'none',
-            step:'start', lineStyle:{color:col,width:2,type:'solid'},connectNulls:true,z:11,
+            step:'start', lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
             tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
         }
-        // 趋势带：画在「最终 SuperTrend 线」与「K线实体边缘」之间（对齐参考图）。
-        //   多头(dir=1)：ST线在实体下方，从 ST 填到 min(open,close) → 红色带
-        //   空头(dir=-1)：ST线在实体上方，从 max(open,close) 填到 ST → 绿色带
-        // 不覆盖 K 线实体，影线露出。
-        const mkBand=(dir)=>({
-          base: dates.map(date=>{
-            const s=stMap[date], dd=dirMap[date], b=bodyFar(date, dd);
-            if(s===undefined || b===undefined || dd!==dir) return null;
-            return [date, Math.min(s, b)];
-          }).filter(Boolean),
-          area: dates.map(date=>{
-            const s=stMap[date], dd=dirMap[date], b=bodyFar(date, dd);
-            if(s===undefined || b===undefined || dd!==dir) return null;
-            return [date, Math.abs(b - s)];
-          }).filter(Boolean)
-        });
-        const pushBand=(b,col,stackName)=>{
-          if(b.base.length) series.push({name:'SuperTrend带',type:'line',data:b.base,stack:stackName,symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{opacity:0},silent:true,z:3});
-          if(b.area.length) series.push({name:'SuperTrend带',type:'line',data:b.area,stack:stackName,symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{color:col},silent:true,z:3});
-        };
-        pushBand(mkBand(1),'rgba(248,81,73,0.45)','stb-red');    // 多头：ST↔实体下沿 红带
-        pushBand(mkBand(-1),'rgba(63,185,80,0.45)','stb-green'); // 空头：实体上沿↔ST 绿带
-        // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
-        const stBuy=[], stSell=[];
-        Object.keys(sigMap).forEach(date=>{
-          const s=sigMap[date];
-          const di=d2i[date];
-          if(di===undefined) return;
-          if(s===1) stBuy.push([date, data[di].high*1.015]);
-          else if(s===-1) stSell.push([date, data[di].low*0.985]);
-        });
-        if(stBuy.length) series.push({
-          name:'ST买', type:'scatter', symbol:'triangle', symbolSize:12, data:stBuy,
-          itemStyle:{color:'#f85149'}, z:13,
-          tooltip:{formatter:p=>'ST买（翻转做多）<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}
-        });
-        if(stSell.length) series.push({
-          name:'ST卖', type:'scatter', symbol:'triangle', symbolRotate:180, symbolSize:12, data:stSell,
-          itemStyle:{color:'#3fb950'}, z:13,
-          tooltip:{formatter:p=>'ST卖（翻转做空）<br/>'+p.value[0]+'<br/>价:'+p.value[1].toFixed(2)}
-        });
         return series;
       }()):[])
   ];
