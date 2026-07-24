@@ -9,10 +9,10 @@
 })();
 const API='';
 const APP_VERSION="2026-07-10-autochan";
-// SuperTrend 渲染版本戳：当前只画 ST 虚线(阶梯),条带/标签待逐步加。改 SuperTrend 渲染后务必手动顶此戳，
+// SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724f";
-console.log('[build]', BUILD, 'SuperTrend=仅ST虚线(阶梯) 红涨绿跌');
+const BUILD="st20260724g";
+console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
 (function(){try{var t=document.createElement('div');t.id='buildTag';t.textContent='build:'+BUILD;
@@ -1471,8 +1471,8 @@ function renderKline(data,code,signals){
         if(sellData.length) series.push({name:'缠论卖点',type:'scatter',data:sellData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论卖点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
         return series;
       }()):[]),
-      // ── SuperTrend（超级趋势）：只画 ST 虚线（先确认线，条带/标签后续逐步加）──
-      // 配色 A 股：多头=红(#f85149) / 空头=绿(#3fb950)
+      // ── SuperTrend（超级趋势）：ST 虚线 + 空头段(绿)↔实体上沿 绿色半透明填充 ──
+      // 配色 A 股：多头=红(#f85149) / 空头=绿(#3fb950)；本轮只加空头段(绿)填充，多头段下一步
       ...(supertrendData&&supertrendData.length?(function(){
         const stMap={}, dirMap={};
         supertrendData.forEach(d=>{
@@ -1498,6 +1498,20 @@ function renderKline(data,code,signals){
             step:'start', lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
             tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
         }
+        // 空头段(dir=-1)：在绿色虚线(ST,贴在价上) 与 K线实体上沿 max(open,close) 之间画绿色半透明填充
+        // 用堆叠面积实现：透明基线=实体上沿, 绿色填充区=ST↔实体上沿(厚度)。仅空头段有值, 多头段断开。
+        const downBase=dates.map(date=>{
+          const dd=dirMap[date];
+          if(dd===-1){ const di=d2i[date], o=data[di].open, c=data[di].close; return [date, Math.max(o,c)]; }
+          return [date, '-'];
+        });
+        const downArea=dates.map(date=>{
+          const dd=dirMap[date];
+          if(dd===-1){ const di=d2i[date], o=data[di].open, c=data[di].close, b=Math.max(o,c), s=stMap[date]; return [date, Math.abs(s-b)]; }
+          return [date, '-'];
+        });
+        series.push({name:'ST空头下界',type:'line',data:downBase,stack:'stdown',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{opacity:0},silent:true,z:3});
+        series.push({name:'ST空头填充',type:'line',data:downArea,stack:'stdown',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{color:'rgba(63,185,80,0.22)'},silent:true,z:3});
         return series;
       }()):[])
   ];
