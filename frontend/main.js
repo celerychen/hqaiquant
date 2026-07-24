@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724g";
+const BUILD="st20260724n";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -206,7 +206,11 @@ function initCharts(){
         }
       }
     });
-    } finally { _isSyncing = false; }
+    } finally {
+      _isSyncing = false;
+      // 缩放后按可见窗口重算主图 y 轴（K 线随缩放保持饱满）
+      recomputeKlineYAxis();
+    }
   }
 
   // 为所有图表添加缩放事件监听
@@ -1219,6 +1223,34 @@ function buildFlatPriceLines(data){
   return lines;
 }
 
+// 主图 y 轴范围：按「当前可见窗口」的 K 线高低动态计算（非全量窗口）。
+// 配合 dataZoom 缩放：每缩放一次就按当前可见的 K 线子集重算 min/max，
+// 这样放大到某窄区间时 y 轴随之收紧，K 线保持饱满、不会压扁成一条带。
+// ST 线/填充仍画在同一轴上，超出 K 线部分钳制在 K 跨度的 15% 内（可见窗口口径）。
+function recomputeKlineYAxis(){
+  if(!chartKline||chartKline.isDisposed())return;
+  const n=currentKlineData.length;
+  if(!n)return;
+  const s=sharedZoom.start||0, e=sharedZoom.end||100;
+  let i0=Math.floor(s/100*(n-1));
+  let i1=Math.ceil(e/100*(n-1));
+  if(i1<0||i0>n-1)return;
+  i0=Math.max(0,i0); i1=Math.min(n-1,i1);
+  if(i1<i0)return;
+  let lo=Infinity,hi=-Infinity;
+  for(let i=i0;i<=i1;i++){ const d=currentKlineData[i]; if(d.low<lo)lo=d.low; if(d.high>hi)hi=d.high; }
+  if(!isFinite(lo)||!isFinite(hi)||hi<=lo)return;
+  const kspan=hi-lo;
+  let extra=0;
+  if(supertrendData&&supertrendData.length){
+    const m=Math.min(supertrendData.length,n);
+    for(let i=i0;i<m&&i<=i1;i++){ const d=supertrendData[i]; if(d&&d.SUPERTREND!=null&&d.SUPERTREND!==undefined){ const dv=Math.max(lo-d.SUPERTREND,d.SUPERTREND-hi); if(dv>extra)extra=dv; } }
+  }
+  extra=Math.min(extra,kspan*0.15);              // 钳制 ST 超出量，杜绝轴被撑爆压扁
+  const pad=Math.max(kspan*0.06,extra);
+  chartKline.setOption({yAxis:{min:lo-pad,max:hi+pad}});
+}
+
 function renderKline(data,code,signals){
   if(!data||!data.length)return;
   const last=data[data.length-1],prev=data[data.length-2]||last;
@@ -1471,8 +1503,8 @@ function renderKline(data,code,signals){
         if(sellData.length) series.push({name:'缠论卖点',type:'scatter',data:sellData,z:9,tooltip:{formatter:p=>((p.data&&p.data.label&&p.data.label.formatter)||'缠论卖点')+'<br/>'+p.value[0]+'<br/>价:'+Number(p.value[1]).toFixed(2)}});
         return series;
       }()):[]),
-      // ── SuperTrend（超级趋势）：ST 虚线 + 空头段(绿)↔实体上沿 绿色半透明填充 ──
-      // 配色 A 股：多头=红(#f85149) / 空头=绿(#3fb950)；本轮只加空头段(绿)填充，多头段下一步
+      // ── SuperTrend（超级趋势）：ST 阶梯虚线 + 空头(绿)↔实体上沿 / 多头(红)↔实体下沿 半透明填充 ──
+      // 配色 A 股：多头=红(#f85149) / 空头=绿(#3fb950)
       ...(supertrendData&&supertrendData.length?(function(){
         const stMap={}, dirMap={};
         supertrendData.forEach(d=>{
@@ -1501,20 +1533,54 @@ function renderKline(data,code,signals){
         // 空头段(dir=-1)：在绿色虚线(ST,贴在价上) 与 K线实体上沿 max(open,close) 之间画绿色半透明填充
         // 用堆叠面积实现：透明基线=实体上沿, 绿色填充区=ST↔实体上沿(厚度)。仅空头段有值, 多头段断开。
         const downBase=dates.map(date=>{
-          const dd=dirMap[date];
-          if(dd===-1){ const di=d2i[date], o=data[di].open, c=data[di].close; return [date, Math.max(o,c)]; }
+          const dd=dirMap[date], s=stMap[date];
+          if(dd===-1 && s!==undefined){ const di=d2i[date], o=data[di].open, c=data[di].close; return [date, Math.max(o,c)]; }
           return [date, '-'];
         });
         const downArea=dates.map(date=>{
-          const dd=dirMap[date];
-          if(dd===-1){ const di=d2i[date], o=data[di].open, c=data[di].close, b=Math.max(o,c), s=stMap[date]; return [date, Math.abs(s-b)]; }
+          const dd=dirMap[date], s=stMap[date];
+          if(dd===-1 && s!==undefined){ const di=d2i[date], o=data[di].open, c=data[di].close, b=Math.max(o,c); return [date, Math.abs(s-b)]; }
           return [date, '-'];
         });
         series.push({name:'ST空头下界',type:'line',data:downBase,stack:'stdown',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{opacity:0},silent:true,z:3});
         series.push({name:'ST空头填充',type:'line',data:downArea,stack:'stdown',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{color:'rgba(63,185,80,0.22)'},silent:true,z:3});
+        // 多头段(dir=1)：在红色虚线(ST,贴在价下) 与 K线实体下沿 min(open,close) 之间画红色半透明填充
+        // 与绿侧对称用正面积堆叠：透明基线=ST(支撑线), 红色填充区=实体下沿−ST(正值→向上厚度)。
+        // 注意必须用正值堆叠(同绿侧), 不能用负值(负值堆叠 ECharts 不渲染, 红带会消失)。
+        // 仅多头段有值(stMap 缺失则跳过), 空头段置 '-' 断开。轴已被锁在 [K∪ST] 内, base=ST 不会压扁 K 线。
+        const upBase=dates.map(date=>{
+          const dd=dirMap[date], s=stMap[date];
+          if(dd===1 && s!==undefined){ return [date, s]; }
+          return [date, '-'];
+        });
+        const upArea=dates.map(date=>{
+          const dd=dirMap[date], s=stMap[date];
+          if(dd===1 && s!==undefined){ const di=d2i[date], o=data[di].open, c=data[di].close, lo=Math.min(o,c); return [date, lo - s]; }
+          return [date, '-'];
+        });
+        series.push({name:'ST多头下界',type:'line',data:upBase,stack:'stup',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{opacity:0},silent:true,z:3});
+        series.push({name:'ST多头填充',type:'line',data:upArea,stack:'stup',symbol:'none',step:'start',lineStyle:{opacity:0},areaStyle:{color:'rgba(248,81,73,0.22)'},silent:true,z:3});
         return series;
       }()):[])
   ];
+  // 主图 y 轴范围只由 K 线本身(最高/最低)决定：避免叠加指标(尤其 SuperTrend 的 ST 线/填充)
+  // 把轴上下撑大、导致 K 线被压扁、上下留大量空白。ST 线/填充仍画在同一轴上(像素对齐)，
+  // 超出 K 线范围的部分由图表边界自然裁掉——K 线恢复饱满；且 ST 通常落在 K 线高低区间内、基本不被裁。
+  let _yLo=Infinity,_yHi=-Infinity;
+  for(const _d of data){ if(_d.low<_yLo)_yLo=_d.low; if(_d.high>_yHi)_yHi=_d.high; }
+  let _yMin,_yMax;
+  if(isFinite(_yLo)&&isFinite(_yHi)&&_yHi>_yLo){
+    const _kspan=_yHi-_yLo;
+    // ST 线恒贴着价格（仅 ATR×3 量级偏离）；把 ST 超出 K 线的部分钳制在 K 跨度的 15% 以内：
+    // 既保证 ST/红绿带完整可见，又从结构上杜绝「轴被 ST 撑爆 → K 线压扁」（分钟线/重加时 ST 范围偶偏大）。
+    let _extra=0;
+    if(supertrendData&&supertrendData.length){
+      for(const _d of supertrendData){ const _v=_d.SUPERTREND; if(_v!==null&&_v!==undefined){ const _d2=Math.max(_yLo-_v,_v-_yHi); if(_d2>_extra)_extra=_d2; } }
+    }
+    _extra=Math.min(_extra,_kspan*0.15);
+    const _pad=Math.max(_kspan*0.06,_extra);
+    _yMin=_yLo-_pad; _yMax=_yHi+_pad;
+  }
   chartKline.setOption({
     backgroundColor:'#0d1117',animation:false,
     tooltip:{
@@ -1553,10 +1619,12 @@ function renderKline(data,code,signals){
     legend:{top:2,right:70,textStyle:{color:'#8b949e',fontSize:11},data:ov.map(s=>s.name)},
     grid:{left:'60px',right:'60px',top:'12px',bottom:'48px'},
     xAxis:{type:'category',data:dates,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{show:false}},
-    yAxis:{type:'value',position:'right',scale:true,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
+    yAxis:{type:'value',position:'right',min:_yMin,max:_yMax,axisLine:{lineStyle:{color:'#30363d'}},axisLabel:{color:'#8b949e',fontSize:11},splitLine:{lineStyle:{color:'#21262d'}}},
     dataZoom:makeDataZoom(),
     series:seriesList
   },{replaceMerge:['series','legend']});
+  // 按当前缩放窗口精修 y 轴（避免重加指标/刷新时 K 线压扁）
+  recomputeKlineYAxis();
 }
 
 function buildOverlay(klineData){
