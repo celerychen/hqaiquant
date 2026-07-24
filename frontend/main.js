@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724q";
+const BUILD="st20260724r";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -664,7 +664,10 @@ async function loadKline(limit){
     }
     sharedZoom={start:0,end:100};
     // 隐藏所有副图窗口
-    ['chart-slope','chart-macd','chart-macd-atr','chart-rsi','chart-kdj','chart-vol','chart-rsrs','chart-yz-volatility'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
+    // 隐藏所有副图窗口：从 INDICATOR_WINDOWS 唯一数据源遍历，新增窗口自动覆盖（避免硬编码列表漏清旧票指标）
+    Object.values(INDICATOR_WINDOWS).forEach(function(w){ if(w.id!=='chart-equity'){ var el=document.getElementById(w.id); if(el)el.style.display='none'; } });
+    // 历史遗留窗口 id（不在 INDICATOR_WINDOWS 中，保留隐藏以防残留）
+    ['chart-macd-atr'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
     // 销毁所有图表并重新初始化，避免事件监听器堆积导致缩放卡死
     [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
     chartsInitialized=false;
