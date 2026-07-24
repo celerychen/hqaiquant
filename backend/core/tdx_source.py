@@ -659,11 +659,17 @@ def get_kline(
 
     # 日期过滤（过滤后为空则忽略该条件，返回全部）
     if start_date:
-        filtered = df[df["date"] >= start_date]
+        sd_ts = pd.Timestamp(start_date)
+        filtered = df[df["date"] >= sd_ts]
         if not filtered.empty:
             df = filtered
     if end_date:
-        filtered = df[df["date"] <= end_date]
+        ed_ts = pd.Timestamp(end_date)
+        # 纯日期（无时分）→ 视为当天末，避免分钟线最后一天被截掉
+        # （分钟线 bar 带时分，如 15:00；若按零点比较会把当天全部分钟 bar 排除）
+        if ed_ts == ed_ts.normalize():
+            ed_ts = ed_ts + pd.Timedelta(days=1) - pd.Timedelta(minutes=1)
+        filtered = df[df["date"] <= ed_ts]
         if not filtered.empty:
             df = filtered
 
@@ -930,11 +936,17 @@ def get_kline_minute(
     if "pctChg" not in df.columns and "close" in df.columns:
         df["pctChg"] = df["close"].pct_change() * 100
     if start_date:
-        filtered = df[df["date"] >= start_date]
+        sd_ts = pd.Timestamp(start_date)
+        filtered = df[df["date"] >= sd_ts]
         if not filtered.empty:
             df = filtered
     if end_date:
-        filtered = df[df["date"] <= end_date]
+        ed_ts = pd.Timestamp(end_date)
+        # 纯日期（无时分）→ 视为当天末，避免分钟线最后一天被截掉
+        # （分钟线 bar 带时分，如 15:00；若按零点比较会把当天全部分钟 bar 排除）
+        if ed_ts == ed_ts.normalize():
+            ed_ts = ed_ts + pd.Timedelta(days=1) - pd.Timedelta(minutes=1)
+        filtered = df[df["date"] <= ed_ts]
         if not filtered.empty:
             df = filtered
     if limit is not None:

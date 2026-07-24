@@ -382,7 +382,11 @@ async def get_indicator(req: IndicatorRequest):
         if req.start_date:
             mask &= (sd >= pd.Timestamp(req.start_date))
         if req.end_date:
-            mask &= (sd <= pd.Timestamp(req.end_date))
+            _end = pd.Timestamp(req.end_date)
+            # 纯日期（无时分）→ 视为当天末，避免分钟线最后一天被截掉
+            if _end == _end.normalize():
+                _end = _end + pd.Timedelta(days=1) - pd.Timedelta(minutes=1)
+            mask &= (sd <= _end)
         result = result[mask]
 
         # 4. 截断到 limit（仅在没有指定日期范围时使用）
