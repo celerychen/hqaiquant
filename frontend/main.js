@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724p";
+const BUILD="st20260724q";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -629,6 +629,15 @@ async function loadKline(limit){
   chanData=null;    // 重置缠论数据
   supertrendData=null; // 重置 SuperTrend 数据
   updateAddedList();
+  // 换股票时清空上一支票的回测绩效，避免老票绩效面板/净值曲线残留
+  window.currentEquityData=[];
+  window.currentBuyHoldEquity=[];
+  const _equityEl=document.getElementById('chart-equity');
+  if(_equityEl)_equityEl.style.display='none';
+  const _metricsDisplay=document.getElementById('metricsDisplay');
+  if(_metricsDisplay)_metricsDisplay.style.display='none';
+  const _metricsGrid=document.getElementById('metricsGrid');
+  if(_metricsGrid)_metricsGrid.innerHTML='';
   showLoading('加载K线数据...');
   try{
     const _key=[code,currentPeriod,currentAdjust,currentLimit,start,end].join('|');
