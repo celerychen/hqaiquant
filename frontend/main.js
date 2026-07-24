@@ -9,10 +9,10 @@
 })();
 const API='';
 const APP_VERSION="2026-07-10-autochan";
-// SuperTrend 渲染版本戳：单带(close↔ST线)、A股红涨绿跌。改 SuperTrend 渲染后务必手动顶此戳，
+// SuperTrend 渲染版本戳：厚带(ST↔HIGH涨/LOW跌, TradingView经典样式)、A股红涨绿跌。改 SuperTrend 渲染后务必手动顶此戳，
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724c";
-console.log('[build]', BUILD, 'SuperTrend=单带(close↔ST线) 红涨绿跌');
+const BUILD="st20260724d";
+console.log('[build]', BUILD, 'SuperTrend=厚带(ST↔HIGH涨/LOW跌) 红涨绿跌');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
 (function(){try{var t=document.createElement('div');t.id='buildTag';t.textContent='build:'+BUILD;
@@ -1474,12 +1474,14 @@ function renderKline(data,code,signals){
       // ── SuperTrend（超级趋势）：轨道线 + 趋势填充带 + 翻转买卖标签 ──
       // 配色遵循 A 股惯例：多头=红(#f85149) / 空头=绿(#3fb950)，与美股相反
       ...(supertrendData&&supertrendData.length?(function(){
-        const stMap={}, dirMap={}, sigMap={}, closeMap={};
+        const stMap={}, dirMap={}, sigMap={}, closeMap={}, highMap={}, lowMap={};
         supertrendData.forEach(d=>{
           if(d.SUPERTREND!==null && d.SUPERTREND!==undefined) stMap[d.date]=d.SUPERTREND;
           if(d.SUPERTREND_DIR!==null && d.SUPERTREND_DIR!==undefined) dirMap[d.date]=Math.round(d.SUPERTREND_DIR);
           if(d.SUPERTREND_SIGNAL!==null && d.SUPERTREND_SIGNAL!==undefined) sigMap[d.date]=d.SUPERTREND_SIGNAL;
           if(d.close!==null && d.close!==undefined) closeMap[d.date]=d.close;
+          if(d.high!==null && d.high!==undefined) highMap[d.date]=d.high;
+          if(d.low!==null && d.low!==undefined) lowMap[d.date]=d.low;
         });
         // 单根连续线：按「连续同趋势段」切分为若干小段，每段一个 series、按趋势着色
         // （多头=红 #f85149 / 空头=绿 #3fb950，A股惯例，与美股相反），
@@ -1504,29 +1506,34 @@ function renderKline(data,code,signals){
             lineStyle:{color:col,width:2,type:'dashed'},connectNulls:true,z:11,
             tooltip:{formatter:p=>'SuperTrend<br/>'+p.value[0]+'<br/>'+Number(p.value[1]).toFixed(2)}});
         }
-        // 趋势带：在「最终 SuperTrend 线」与「股价(close)」之间画带。
-        //   股价在线上方(多头, dir=1) → 红色带（股价高于线，多头=A股红）
-        //   股价在线下方(空头, dir=-1) → 绿色带（股价低于线，空头=A股绿）
-        // 多头带恒在线之上、空头带恒在线之下，两区不重叠，视觉为一根随趋势变色的连续带
-        // （与 CSDN 思路一致：价在线上填红、线下填绿；同趋势段共用 name 不污染图例）。
-        const mkPriceBand=(dir)=>({
-          base: dates.map(date=>{
-            const s=stMap[date], c=closeMap[date], dd=dirMap[date];
-            if(s===undefined || c===undefined || dd!==dir) return null;
-            return [date, Math.min(c, s)];
-          }).filter(Boolean),
-          area: dates.map(date=>{
-            const s=stMap[date], c=closeMap[date], dd=dirMap[date];
-            if(s===undefined || c===undefined || dd!==dir) return null;
-            return [date, Math.abs(c - s)];
-          }).filter(Boolean)
-        });
-        const pushPriceBand=(b,col)=>{
-          if(b.base.length) series.push({name:'SuperTrend带',type:'line',data:b.base,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{opacity:0},tooltip:{show:false},silent:true,z:3});
-          if(b.area.length) series.push({name:'SuperTrend带',type:'line',data:b.area,stack:'stb-'+col,symbol:'none',lineStyle:{opacity:0},areaStyle:{color:col},tooltip:{show:false},silent:true,z:3});
+        // 趋势带：画在「最终 SuperTrend 线」与「K线极值(HIGH/LOW)」之间（TradingView 经典样式，对齐用户参考图）。
+        //   多头(dir=1, ST贴在价下)：带从 ST 填到 K线最高 HIGH → 红色带（A股红）
+        //   空头(dir=-1, ST贴在价上)：带从 K线最低 LOW 填到 ST → 绿色带（A股绿）
+        // 厚带包裹 K 线外侧；红/绿段不重叠，视觉为随趋势变色的连续带。stack 名用简单字符串避免歧义。
+        const mkBand=(dir)=>{
+          const refOf=(date)=>{
+            if(dir===1) return highMap[date]!==undefined ? highMap[date] : (closeMap[date]!==undefined?closeMap[date]:undefined);
+            return lowMap[date]!==undefined ? lowMap[date] : (closeMap[date]!==undefined?closeMap[date]:undefined);
+          };
+          return {
+            base: dates.map(date=>{
+              const s=stMap[date], dd=dirMap[date], ref=refOf(date);
+              if(s===undefined || ref===undefined || dd!==dir) return null;
+              return [date, Math.min(s, ref)];
+            }).filter(Boolean),
+            area: dates.map(date=>{
+              const s=stMap[date], dd=dirMap[date], ref=refOf(date);
+              if(s===undefined || ref===undefined || dd!==dir) return null;
+              return [date, Math.abs(ref - s)];
+            }).filter(Boolean)
+          };
         };
-        pushPriceBand(mkPriceBand(1),'rgba(248,81,73,0.22)');    // 多头：股价在线上 → 红带
-        pushPriceBand(mkPriceBand(-1),'rgba(63,185,80,0.22)');  // 空头：股价在线下 → 绿带
+        const pushBand=(b,col,stackName)=>{
+          if(b.base.length) series.push({name:'SuperTrend带',type:'line',data:b.base,stack:stackName,symbol:'none',lineStyle:{opacity:0},areaStyle:{opacity:0},silent:true,z:3});
+          if(b.area.length) series.push({name:'SuperTrend带',type:'line',data:b.area,stack:stackName,symbol:'none',lineStyle:{opacity:0},areaStyle:{color:col},silent:true,z:3});
+        };
+        pushBand(mkBand(1),'rgba(248,81,73,0.30)','stb-red');    // 多头：ST↔HIGH 红带
+        pushBand(mkBand(-1),'rgba(63,185,80,0.30)','stb-green');  // 空头：LOW↔ST 绿带
         // 翻转买卖标签：dir -1→1 买(红三角上)，1→-1 卖(绿三角下)
         const stBuy=[], stSell=[];
         Object.keys(sigMap).forEach(date=>{
