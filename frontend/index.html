@@ -7,7 +7,8 @@
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
   <title>好芹AI量化回测平台</title>
-  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <!-- 本地 echarts（与 CDN 5.4.3 同版本，避免离线/CDN 不可达时整页白屏；后端 /static 已挂载 frontend 且禁用缓存） -->
+  <script src="/static/echarts.min.js"></script>
   <link rel="stylesheet" href="/static/main.css" />
 </head>
 <body>
@@ -510,7 +511,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260724n"></script>
+<script src="/static/main.js?v=st20260724p"></script>
 
 </body>
 </html>

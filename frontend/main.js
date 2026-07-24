@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724n";
+const BUILD="st20260724p";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -34,6 +34,8 @@ let supertrendData=null; // SuperTrend 指标数据缓存
 let chanZsMode='peak'; // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
 var sharedZoom = { start: 0, end: 100 };
 var chartsInitialized = false;
+// 防止 window 级监听（resize/keydown）在每次 loadKline 重新 initCharts 时重复叠加
+var globalListenersBound = false;
 
 // 指标窗口配置（模块化管理）- 移除 MACD_ATR（已合并到 MACD）
 const INDICATOR_WINDOWS = {
@@ -222,6 +224,7 @@ function initCharts(){
     }
   });
 
+  if (!globalListenersBound) {
   window.addEventListener('resize', ()=>{
     allCharts.forEach(c=>{if(c&&!c.isDisposed())c.resize();});
   });
@@ -263,6 +266,8 @@ function initCharts(){
       chartKline.dispatchAction({ type: 'dataZoom', start: newStart, end: newEnd });
     }
   });
+    globalListenersBound = true;
+  }
 
   // 恢复用户自定义的图表高度并启用拖拽调整
   restoreChartHeights();
@@ -1715,6 +1720,9 @@ function renderVolume(data){
 }
 
 /* 策略条件 */
+// ⚠️ 必须显式声明，否则首次 addCondition 会执行 undefined['buy'] → TypeError 崩溃
+let condIdCounter = 0;
+const allConditions = { buy: [], sell: [] };
 function addCondition(side){const id=condIdCounter++;allConditions[side].push({id,type:'',params:{},side});renderConditions(side);}
 function removeCondition(id,side){allConditions[side]=allConditions[side].filter(c=>c.id!==id);renderConditions(side);}
 
@@ -2056,7 +2064,8 @@ async function runBomaOptimize() {
     });
 
     // 【修复】添加下拉列表的 change 事件处理函数（选择不同参数时自动运行回测）
-    select.addEventListener('change', async function() {
+    // 用 onchange 赋值（覆盖旧 handler），避免每次 optimize 都叠加一个 change 监听
+    select.onchange = async function() {
       const val = this.value;
       if (!val) return;
       
@@ -2079,7 +2088,7 @@ async function runBomaOptimize() {
         toast('参数已更新，正在运行回测...', 'info');
         await runBomaBacktest();
       }
-    });
+    }
 
     // 显示下拉列表
     document.getElementById('boma-optimize-section').style.display = 'block';
