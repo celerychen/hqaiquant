@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724s";
+const BUILD="st20260725a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -498,6 +498,22 @@ function renderIndicatorWindow(indName) {
 
   const dates = currentKlineData.map(d => d.date);
   const series = buildIndicatorSeries(indicators, indName);
+
+  // CHOP 震荡指标：叠加两条水平参考线（趋势/震荡分界 38.2、震荡/强震荡分界 61.8）
+  if (indName === 'CHOP') {
+    const chopMarkLine = {
+      silent: true,
+      symbol: 'none',
+      lineStyle: { type: 'dashed', color: '#6e7681', width: 1 },
+      label: { show: true, position: 'end', color: '#8b949e', fontSize: 10, formatter: p => p.name },
+      data: [
+        { yAxis: 38.2, name: '38.2 趋势/震荡' },
+        { yAxis: 61.8, name: '61.8 震荡/强震荡' }
+      ]
+    };
+    series.forEach(s => { s.markLine = chopMarkLine; });
+  }
+
   const yAxisConfig = getYAxisConfig(indName);
   const formatterFn = getYAxisFormatter(indName);
 
