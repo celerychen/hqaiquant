@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260724r";
+const BUILD="st20260724s";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -46,6 +46,7 @@ const INDICATOR_WINDOWS = {
   'VOL':       { id: 'chart-vol',      title: 'VOL',                yAxis: { scale: true, formatter: v => v>=1e8?(v/1e8).toFixed(1)+'亿':v>=1e4?(v/1e4).toFixed(0)+'万':v } },
   'RSRS':      { id: 'chart-rsrs',     title: 'RSRS 阻力支撑强度',  yAxis: { scale: true } },
   'YZ_VOLATILITY': { id: 'chart-yz-volatility', title: 'Yang-Zhang 波动率', yAxis: { scale: true, formatter: v => v!=null ? (v*100).toFixed(2)+'%' : '' } },
+  'CHOP':      { id: 'chart-chop',     title: 'CHOP 震荡指标',      yAxis: { scale: false, min: 0, max: 100 } },
   'EQUITY':    { id: 'chart-equity',   title: '策略净值曲线',       yAxis: { scale: true, formatter: v => v!=null ? '¥'+(v/1e4).toFixed(2)+'万' : '' } }
 };
 
@@ -174,9 +175,10 @@ function initCharts(){
   chartVol=echarts.init(document.getElementById('chart-vol'),'dark');
   chartRsrs=echarts.init(document.getElementById('chart-rsrs'),'dark');
   chartYzVolatility=echarts.init(document.getElementById('chart-yz-volatility'),'dark');
+  chartChop=echarts.init(document.getElementById('chart-chop'),'dark');
 
   // 所有图表实例列表
-  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartEquity];
+  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartEquity];
 
   // 统一的缩放同步函数（防止 datazoom 事件递归）
   var _isSyncing = false;
@@ -381,6 +383,7 @@ const INDICATOR_CHARTS = {
   'VOL': () => chartVol,
   'RSRS': () => chartRsrs,
   'YZ_VOLATILITY': () => chartYzVolatility,
+  'CHOP': () => chartChop,
   'EQUITY': () => chartEquity
 
   
@@ -669,7 +672,7 @@ async function loadKline(limit){
     // 历史遗留窗口 id（不在 INDICATOR_WINDOWS 中，保留隐藏以防残留）
     ['chart-macd-atr'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
     // 销毁所有图表并重新初始化，避免事件监听器堆积导致缩放卡死
-    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
+    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
     chartsInitialized=false;
     initCharts();
     renderKline(currentKlineData,currentStockName||code);
@@ -918,6 +921,9 @@ function getParams(name){
   else if(name==='YZ_VOLATILITY'){
     p.window=parseInt(document.getElementById('param-YZ_VOLATILITY-window').value);
     p.annualize=document.getElementById('param-YZ_VOLATILITY-annualize').checked;
+  }
+  else if(name==='CHOP'){
+    p.window=parseInt(document.getElementById('param-CHOP-window').value)||14;
   }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
