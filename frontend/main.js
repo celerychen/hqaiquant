@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260726a";
+const BUILD="st20260727a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -47,6 +47,7 @@ const INDICATOR_WINDOWS = {
   'RSRS':      { id: 'chart-rsrs',     title: 'RSRS 阻力支撑强度',  yAxis: { scale: true } },
   'YZ_VOLATILITY': { id: 'chart-yz-volatility', title: 'Yang-Zhang 波动率', yAxis: { scale: true, formatter: v => v!=null ? (v*100).toFixed(2)+'%' : '' } },
   'CHOP':      { id: 'chart-chop',     title: 'CHOP 震荡指标',      yAxis: { scale: false, min: 0, max: 100 } },
+  'DMX':       { id: 'chart-dmx',      title: 'DMX 双极性方向指标', yAxis: { scale: true } },
   'EQUITY':    { id: 'chart-equity',   title: '策略净值曲线',       yAxis: { scale: true, formatter: v => v!=null ? '¥'+(v/1e4).toFixed(2)+'万' : '' } }
 };
 
@@ -176,9 +177,10 @@ function initCharts(){
   chartRsrs=echarts.init(document.getElementById('chart-rsrs'),'dark');
   chartYzVolatility=echarts.init(document.getElementById('chart-yz-volatility'),'dark');
   chartChop=echarts.init(document.getElementById('chart-chop'),'dark');
+  chartDmx=echarts.init(document.getElementById('chart-dmx'),'dark');
 
   // 所有图表实例列表
-  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartEquity];
+  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartDmx, chartEquity];
 
   // 统一的缩放同步函数（防止 datazoom 事件递归）
   var _isSyncing = false;
@@ -384,6 +386,7 @@ const INDICATOR_CHARTS = {
   'RSRS': () => chartRsrs,
   'YZ_VOLATILITY': () => chartYzVolatility,
   'CHOP': () => chartChop,
+  'DMX': () => chartDmx,
   'EQUITY': () => chartEquity
 
   
@@ -512,6 +515,22 @@ function renderIndicatorWindow(indName) {
       ]
     };
     series.forEach(s => { s.markLine = chopMarkLine; });
+  }
+
+  // DMX 双极性方向指标：叠加 0 轴（主）+ 趋势阈值 ±0.3（偏多/偏空）
+  if (indName === 'DMX') {
+    const dmxMarkLine = {
+      silent: true,
+      symbol: 'none',
+      lineStyle: { type: 'dashed', color: '#6e7681', width: 1 },
+      label: { show: true, position: 'end', color: '#8b949e', fontSize: 10, formatter: p => p.name },
+      data: [
+        { yAxis: 0, name: '0 轴' },
+        { yAxis: 0.3, name: '0.3 偏多' },
+        { yAxis: -0.3, name: '-0.3 偏空' }
+      ]
+    };
+    series.forEach(s => { s.markLine = dmxMarkLine; });
   }
 
   const yAxisConfig = getYAxisConfig(indName);
@@ -688,7 +707,7 @@ async function loadKline(limit){
     // 历史遗留窗口 id（不在 INDICATOR_WINDOWS 中，保留隐藏以防残留）
     ['chart-macd-atr'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
     // 销毁所有图表并重新初始化，避免事件监听器堆积导致缩放卡死
-    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
+    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
     chartsInitialized=false;
     initCharts();
     renderKline(currentKlineData,currentStockName||code);
@@ -942,6 +961,11 @@ function getParams(name){
     p.window=parseInt(document.getElementById('param-CHOP-window').value)||14;
     p.ma_type=document.getElementById('param-CHOP-ma_type').value||'MA';
     p.ma_period=parseInt(document.getElementById('param-CHOP-ma_period').value)||9;
+  }
+  else if(name==='DMX'){
+    p.window=parseInt(document.getElementById('param-DMX-window').value)||14;
+    p.ma_type=document.getElementById('param-DMX-ma_type').value||'MA';
+    p.ma_period=parseInt(document.getElementById('param-DMX-ma_period').value)||9;
   }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
