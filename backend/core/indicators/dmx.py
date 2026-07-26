@@ -1,27 +1,27 @@
 """
 DMX 双极性方向指标 (Dual-Polarity Directional Movement Index)
 
-Jurik Research 提出的「双极性」方向指标：先对 +DM / −DM 用 JMA 平滑（降噪、低延迟），
-再套双极性公式，得到有界且可正可负的趋势方向线：
+Jurik Research 提出的「双极性」方向指标：用原始 +DM / −DM 直接套双极性公式得到有界且可正可负
+的趋势方向线，再对这条 DMX 线做【一次】均线平滑（仅一次，不做 ±DM 的 JMA 预平滑）：
   - 正值 = 上涨趋势占优
   - 负值 = 下跌趋势占优
   - 接近 0  = 无明显方向（震荡 / 横盘）
 官方称其可替代经典 DMI 与 ADX。
 
 经典 DMI：        DMI  = |+DM − −DM| / |+DM + −DM|      （有界、非负、滞后、带锯齿）
-双极性 DMX：      DMX  = (+DM − −DM) / (+DM + −DM)      （去绝对值 → 可正可负）
+双极性 DMX：      DMX  = (+DM − −DM) / (+DM + −DM)      （去绝对值 → 可正可负，原始 ±DM 直接计算）
 
-其中 +DM / −DM 先经 JMA 平滑（本实现复用 backend/core/indicators/jma.py）：
+其中 +DM / −DM 为原始方向动量（不先平滑）：
   +DM_t = max(High_t − High_{t-1}, 0)  当 (High_t − High_{t-1}) > (Low_{t-1} − Low_t)
         = 0                            否则
   −DM_t = max(Low_{t-1} − Low_t, 0)   当 (Low_{t-1} − Low_t) > (High_t − High_{t-1})
         = 0                            否则
 
-可选对 DMX 序列再做一次均线平滑（叠加均线，与 CHOP 一致）：
+仅做一次平滑：对最终 DMX 线用所选均线类型叠加（ma_type + ma_period），这是唯一的平滑步骤。
   params:
-    window (int):    JMA 平滑 +DM/−DM 的周期（窗口），默认 14
-    ma_type (str):   均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA / NONE，默认 'MA'
-    ma_period (int): 均线周期，默认 9
+    window (int):    展示/列名参数（原始 ±DM 计算 DMX 本身无需窗口），默认 14
+    ma_type (str):   对 DMX 线做平滑的均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA / NONE，默认 'MA'
+    ma_period (int): 平滑周期，默认 9
 """
 import numpy as np
 import pandas as pd
@@ -57,19 +57,9 @@ class DMXIndicator(BaseIndicator):
             index=df.index
         )
 
-        # 用 JMA 平滑 +DM / −DM（复用已实现的 Jurik 自适应均线，phase=0 中性）
-        sm_plus = pd.Series(
-            JMAIndicator._calc_jma(plus_dm.to_numpy(dtype=np.float64), window, 0.0),
-            index=df.index
-        )
-        sm_minus = pd.Series(
-            JMAIndicator._calc_jma(minus_dm.to_numpy(dtype=np.float64), window, 0.0),
-            index=df.index
-        )
-
-        # 双极性公式：分母为零（双侧 DM 皆 0，如横盘）时 DMX 无定义 → 取 0
-        denom = sm_plus + sm_minus
-        dmx_vals = np.where(denom != 0, (sm_plus - sm_minus) / denom, 0.0)
+        # 原始 ±DM 直接套双极性公式（不做 JMA 预平滑）
+        denom = plus_dm + minus_dm
+        dmx_vals = np.where(denom != 0, (plus_dm - minus_dm) / denom, 0.0)
         dmx = pd.Series(dmx_vals, index=df.index, name=f"DMX_{window}")
 
         result = pd.DataFrame({
@@ -78,7 +68,7 @@ class DMXIndicator(BaseIndicator):
             f"DMX_{window}": dmx
         })
 
-        # ── 可选：对 DMX 序列再做一次均线平滑（与 CHOP 完全一致）──
+        # ── 仅做一次平滑：对最终 DMX 线用所选均线类型叠加（这就是唯一的一次平滑）──
         ma_type = str(params.get("ma_type", "MA")).upper()
         if ma_type and ma_type != "NONE":
             ma_period = int(params.get("ma_period", 9))
