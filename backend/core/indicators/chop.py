@@ -12,8 +12,11 @@ CHOP 震荡指标 (Choppiness Index)
   range_HL  = max(High, N) - min(Low, N)        # N 日最高价 - 最低价
   CHOP      = 100 * log10(ATR_sum / range_HL) / log10(N)
 
-params:
-    window (int): 滚动窗口，默认 14
+可选对 CHOP 序列再做一次均线平滑（叠加均线）：
+  params:
+    window (int):     CHOP 滚动窗口，默认 14
+    ma_type (str):    均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA / NONE，默认 'MA'
+    ma_period (int):  均线周期，默认 9
 """
 import numpy as np
 import pandas as pd
@@ -51,8 +54,61 @@ class ChoppinessIndexIndicator(BaseIndicator):
 
         chop = 100 * np.log10(atr_sum / denominator) / np.log10(window)
 
-        return pd.DataFrame({
+        result = pd.DataFrame({
             "date": df["date"],
             "close": df["close"],
             f"CHOP_{window}": chop
         })
+
+        # ── 可选：对 CHOP 序列再做一次均线平滑 ──
+        ma_type = str(params.get("ma_type", "MA")).upper()
+        if ma_type and ma_type != "NONE":
+            ma_period = int(params.get("ma_period", 9))
+            if ma_period < 1:
+                raise ValueError(f"CHOP 均线周期至少为 1，当前为 {ma_period}")
+            ma_series = self._smooth_chop(chop, ma_type, ma_period)
+            result[f"CHOP_MA_{ma_type}_{ma_period}"] = ma_series
+
+        return result
+
+    @staticmethod
+    def _smooth_chop(chop: pd.Series, ma_type: str, period: int) -> pd.Series:
+        """
+        对 CHOP 序列应用指定类型的均线，复用一个已实现的底层算法。
+
+        递归类（IIR / ONE_EURO / JMA）会跳过前导 NaN（CHOP 自身预热段）后再计算，
+        输出与输入等长，前导位置填 NaN。
+        """
+        s = pd.to_numeric(chop, errors="coerce").astype(float)
+        mt = ma_type.upper()
+
+        if mt == "MA":
+            return s.rolling(period).mean()
+        if mt == "EMA":
+            return s.ewm(span=period, adjust=False).mean()
+
+        # ── 递归类：跳过前导 NaN 再计算 ──
+        arr = s.to_numpy(dtype=np.float64)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
+        valid_idx = np.where(np.isfinite(arr))[0]
+        if valid_idx.size == 0:
+            return pd.Series(out, index=s.index)
+
+        i0 = valid_idx[0]
+        sub = arr[i0:]
+
+        if mt == "IIR":
+            from .iir import apply_iir_filter
+            out[i0:] = apply_iir_filter(sub, alpha=np.float32(2.0 / (period + 1)), beta=0.25)
+        elif mt == "ONE_EURO":
+            from .one_euro import OneEuroFilter
+            f = OneEuroFilter.filter_with_days(N=period, beta=0.05, freq=1.0)
+            out[i0:] = np.array([float(f.filter(float(x))) for x in sub], dtype=np.float64)
+        elif mt == "JMA":
+            from .jma import JMAIndicator
+            out[i0:] = JMAIndicator._calc_jma(sub, period, 0.0)
+        else:
+            # 未知类型回退到简单均线
+            return s.rolling(period).mean()
+
+        return pd.Series(out, index=s.index)

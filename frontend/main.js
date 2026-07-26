@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260725a";
+const BUILD="st20260726a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -940,6 +940,8 @@ function getParams(name){
   }
   else if(name==='CHOP'){
     p.window=parseInt(document.getElementById('param-CHOP-window').value)||14;
+    p.ma_type=document.getElementById('param-CHOP-ma_type').value||'MA';
+    p.ma_period=parseInt(document.getElementById('param-CHOP-ma_period').value)||9;
   }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
