@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260727c";
+const BUILD="st20260727e";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -33,6 +33,8 @@ let chanData=null;    // 缠论指标数据缓存
 let supertrendData=null; // SuperTrend 指标数据缓存
 let chanZsMode='peak'; // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
 var sharedZoom = { start: 0, end: 100 };
+// 周期切换时携带的「源周期可见日期窗口」，供新周期加载后按相同时间范围显示（而非铺满全部历史）
+let pendingZoomDateWindow = null;
 var chartsInitialized = false;
 // 防止 window 级监听（resize/keydown）在每次 loadKline 重新 initCharts 时重复叠加
 var globalListenersBound = false;
@@ -517,7 +519,7 @@ function renderIndicatorWindow(indName) {
     series.forEach(s => { s.markLine = chopMarkLine; });
   }
 
-  // DMX 双极性方向指标：叠加 0 轴（主）+ 趋势阈值 ±0.3（偏多/偏空）
+  // DMX 双极性方向指标：仅叠加 0 轴
   if (indName === 'DMX') {
     const dmxMarkLine = {
       silent: true,
@@ -525,9 +527,7 @@ function renderIndicatorWindow(indName) {
       lineStyle: { type: 'dashed', color: '#6e7681', width: 1 },
       label: { show: true, position: 'end', color: '#8b949e', fontSize: 10, formatter: p => p.name },
       data: [
-        { yAxis: 0, name: '0 轴' },
-        { yAxis: 0.3, name: '0.3 偏多' },
-        { yAxis: -0.3, name: '-0.3 偏空' }
+        { yAxis: 0, name: '0 轴' }
       ]
     };
     series.forEach(s => { s.markLine = dmxMarkLine; });
@@ -700,7 +700,10 @@ async function loadKline(limit){
       adjustGroup.style.display='flex';
       syncAdjustButtons();
     }
-    sharedZoom={start:0,end:100};
+    // 周期切换：若带了「源周期可见日期窗口」，初始显示范围对齐到该窗口（只显示与日线窗口一致的那段）；
+    // 否则保持原行为（铺满全部数据）。这样由日线切到分钟线时不会一上来铺满全部历史。
+    sharedZoom = applyDateWindowToZoom(pendingZoomDateWindow);
+    pendingZoomDateWindow = null;
     // 隐藏所有副图窗口
     // 隐藏所有副图窗口：从 INDICATOR_WINDOWS 唯一数据源遍历，新增窗口自动覆盖（避免硬编码列表漏清旧票指标）
     Object.values(INDICATOR_WINDOWS).forEach(function(w){ if(w.id!=='chart-equity'){ var el=document.getElementById(w.id); if(el)el.style.display='none'; } });
@@ -740,8 +743,45 @@ function setPeriod(btn,period){
   }
   document.querySelectorAll('#periodGroup .period-btn').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
+  // 周期切换：记住当前可见日期窗口，新周期加载后按相同时间范围显示（而非铺满全部历史）
+  pendingZoomDateWindow = captureVisibleDateWindow();
+  // 切到分钟线时加载全部分钟数据（否则只取 currentLimit 条，无法覆盖日线窗口）
+  if(/^min\d+$/.test(period)) currentLimit = 0;
   currentPeriod=period;
   loadKline();
+}
+// 取当前 K 线可见窗口对应的日期范围（date-only），用于周期切换后保持相同时间显示范围
+function captureVisibleDateWindow(){
+  const n = currentKlineData.length;
+  if(!n) return null;
+  const denom = n>1 ? n-1 : 1;
+  const i0 = Math.floor((sharedZoom.start||0)/100 * denom);
+  const i1 = Math.ceil((sharedZoom.end||100)/100 * denom);
+  const a = Math.max(0, Math.min(n-1, i0));
+  const b = Math.max(0, Math.min(n-1, i1));
+  const dayOnly = s => (s||'').split(' ')[0];
+  return { start: dayOnly(currentKlineData[a].date), end: dayOnly(currentKlineData[b].date) };
+}
+// 把「源周期可见日期窗口」映射到新周期数据的 dataZoom 百分比；无窗口或与数据无交集则铺满全部
+function applyDateWindowToZoom(win){
+  const N = currentKlineData.length;
+  if(!win || N===0) return { start:0, end:100 };
+  const dayOnly = s => (s||'').split(' ')[0];
+  const ws = win.start, we = win.end;
+  let j0 = -1, j1 = -1;
+  for(let i=0;i<N;i++){
+    const dd = dayOnly(currentKlineData[i].date);
+    if(dd >= ws && j0 < 0) j0 = i;   // 首个日期 >= 窗口起
+    if(dd <= we) j1 = i;             // 最后一个日期 <= 窗口止
+  }
+  if(j0 < 0) j0 = 0;
+  if(j1 < 0) j1 = N-1;
+  if(j1 < j0) return { start:0, end:100 };
+  if(N===1) return { start:0, end:100 };
+  return {
+    start: Math.max(0, (j0/(N-1))*100),
+    end: Math.min(100, (j1/(N-1))*100)
+  };
 }
 function syncAdjustButtons(){
   document.querySelectorAll('#adjustGroup .period-btn').forEach(b=>{
