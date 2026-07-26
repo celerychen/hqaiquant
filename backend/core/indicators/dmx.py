@@ -1,33 +1,37 @@
 """
 DMX 双极性方向指标 (Dual-Polarity Directional Movement Index)
 
-Jurik Research 提出的「双极性」方向指标：用原始 +DM / −DM 直接套双极性公式得到有界且可正可负
-的趋势方向线，再对这条 DMX 线做【一次】均线平滑（仅一次，不做 ±DM 的 JMA 预平滑）：
+Jurik Research 提出的「双极性」方向指标，可替代经典 DMI / ADX：
   - 正值 = 上涨趋势占优
   - 负值 = 下跌趋势占优
-  - 接近 0  = 无明显方向（震荡 / 横盘）
-官方称其可替代经典 DMI 与 ADX。
+  - 接近 0 = 无明显方向（震荡 / 横盘）
 
-经典 DMI：        DMI  = |+DM − −DM| / |+DM + −DM|      （有界、非负、滞后、带锯齿）
-双极性 DMX：      DMX  = (+DM − −DM) / (+DM + −DM)      （去绝对值 → 可正可负，原始 ±DM 直接计算）
+正确计算方式（关键：先平滑，再比）：
+  1) 逐根 bar 计算原始 +DM / −DM / TR：
+       +DM_t = max(High_t − High_{t-1}, 0)  当 (High_t − High_{t-1}) > (Low_{t-1} − Low_t)
+             = 0                            否则
+       −DM_t = max(Low_{t-1} − Low_t, 0)   当 (Low_{t-1} − Low_t) > (High_t − High_{t-1})
+             = 0                            否则
+       TR_t  = max(High_t − Low_t, |High_t − Close_{t-1}|, |Low_t − Close_{t-1}|)
+  2) 对 +DM / −DM / TR 三者各自做【一段窗口】的均线平滑（ma_type + window）。
+     这一步是【唯一的一次平滑】——把上涨日与下跌日的数值混在一起，
+     分子分母无法直接约分，于是 +DI / −DI 变成 0~100 的连续值。
+  3) +DI = 100 · sm(+DM) / sm(TR)
+     −DI = 100 · sm(−DM) / sm(TR)
+     DMX = (+DI − −DI) / (+DI + −DI)        → 连续曲线，范围约 (−1, +1)
 
-其中 +DM / −DM 为原始方向动量（不先平滑）：
-  +DM_t = max(High_t − High_{t-1}, 0)  当 (High_t − High_{t-1}) > (Low_{t-1} − Low_t)
-        = 0                            否则
-  −DM_t = max(Low_{t-1} − Low_t, 0)   当 (Low_{t-1} − Low_t) > (High_t − High_{t-1})
-        = 0                            否则
+⚠️ 错误做法（旧实现）：直接用「当天的 +DM」除以「当天的 TR」再套双极性，
+   得到的是 ±1 方波，无平滑、无连续趋势信息。
 
-仅做一次平滑：对最终 DMX 线用所选均线类型叠加（ma_type + ma_period），这是唯一的平滑步骤。
-  params:
-    window (int):    展示/列名参数（原始 ±DM 计算 DMX 本身无需窗口），默认 14
-    ma_type (str):   对 DMX 线做平滑的均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA / NONE，默认 'MA'
-    ma_period (int): 平滑周期，默认 9
+params:
+  window (int):    平滑窗口（=「过去一段时间」的长度），默认 14
+  ma_type (str):   平滑 +DM/−DM/TR 的均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA，默认 'EMA'
+                   （DMX 必须有平滑，故不提供 NONE 选项）
 """
 import numpy as np
 import pandas as pd
 
 from .base import BaseIndicator, IndicatorRegistry
-from .jma import JMAIndicator
 
 
 @IndicatorRegistry.register("DMX")
@@ -41,11 +45,18 @@ class DMXIndicator(BaseIndicator):
         if window < 2:
             raise ValueError(f"DMX 窗口周期至少为 2，当前为 {window}")
 
+        ma_type = str(params.get("ma_type", "EMA")).upper()
+        if ma_type not in ("MA", "EMA", "IIR", "ONE_EURO", "JMA"):
+            raise ValueError(f"DMX 不支持的均线类型: {ma_type}（可选 MA/EMA/IIR/ONE_EURO/JMA）")
+
         high = df['high']
         low = df['low']
+        close = df['close']
         prev_high = high.shift(1)
         prev_low = low.shift(1)
+        prev_close = close.shift(1)
 
+        # 1) 原始 +DM / −DM / TR（逐根 bar）
         up = high - prev_high
         down = prev_low - low
         plus_dm = pd.Series(
@@ -56,37 +67,47 @@ class DMXIndicator(BaseIndicator):
             np.where((down > up) & (down > 0), down, 0.0),
             index=df.index
         )
+        tr = pd.concat(
+            [high - low, (high - prev_close).abs(), (low - prev_close).abs()],
+            axis=1
+        ).max(axis=1)
 
-        # 原始 ±DM 直接套双极性公式（不做 JMA 预平滑）
-        denom = plus_dm + minus_dm
-        dmx_vals = np.where(denom != 0, (plus_dm - minus_dm) / denom, 0.0)
-        dmx = pd.Series(dmx_vals, index=df.index, name=f"DMX_{window}")
+        # 2) 唯一的一次平滑：对 +DM / −DM / TR 各自按 selected 均线做 window 周期平滑
+        sm_plus = self._smooth_component(plus_dm, ma_type, window)
+        sm_minus = self._smooth_component(minus_dm, ma_type, window)
+        sm_tr = self._smooth_component(tr, ma_type, window)
 
-        result = pd.DataFrame({
+        # 3) +DI / −DI（0~100 连续值）；TR 平滑值为 0（横盘无波幅）时退化为 NaN
+        safe_tr = sm_tr.replace(0, np.nan)
+        pdi = 100.0 * sm_plus / safe_tr
+        mdi = 100.0 * sm_minus / safe_tr
+
+        # 双极性：分母为正则比值连续；两侧 DI 皆恰为 0（真·无方向）取 0；预热段（NaN）保留 NaN
+        pdi_arr = pdi.to_numpy(dtype=np.float64)
+        mdi_arr = mdi.to_numpy(dtype=np.float64)
+        denom_arr = (pdi + mdi).to_numpy(dtype=np.float64)
+        out = np.full(denom_arr.shape, np.nan, dtype=np.float64)
+        finite = np.isfinite(denom_arr) & np.isfinite(pdi_arr) & np.isfinite(mdi_arr)
+        out[finite] = (pdi_arr[finite] - mdi_arr[finite]) / denom_arr[finite]
+        zero_dir = (denom_arr == 0) & np.isfinite(denom_arr)
+        out[zero_dir] = 0.0
+        dmx = pd.Series(out, index=df.index, name=f"DMX_{window}")
+
+        return pd.DataFrame({
             "date": df["date"],
             "close": df["close"],
             f"DMX_{window}": dmx
         })
 
-        # ── 仅做一次平滑：对最终 DMX 线用所选均线类型叠加（这就是唯一的一次平滑）──
-        ma_type = str(params.get("ma_type", "MA")).upper()
-        if ma_type and ma_type != "NONE":
-            ma_period = int(params.get("ma_period", 9))
-            if ma_period < 1:
-                raise ValueError(f"DMX 均线周期至少为 1，当前为 {ma_period}")
-            result[f"DMX_MA_{ma_type}_{ma_period}"] = self._smooth_dmx(dmx, ma_type, ma_period)
-
-        return result
-
     @staticmethod
-    def _smooth_dmx(dmx: pd.Series, ma_type: str, period: int) -> pd.Series:
+    def _smooth_component(series: pd.Series, ma_type: str, period: int) -> pd.Series:
         """
-        对 DMX 序列应用指定类型的均线，复用一个已实现的底层算法。
+        对序列应用指定类型的均线（复用一个已实现的底层算法）。
 
-        递归类（IIR / ONE_EURO / JMA）会跳过前导 NaN（DMX 自身预热段）后再计算，
-        输出与输入等长，前导位置填 NaN。
+        递归类（IIR / ONE_EURO / JMA）会跳过前导 NaN 后再计算，
+        输出与输入等长，前导位置填 NaN（即指标预热段）。
         """
-        s = pd.to_numeric(dmx, errors="coerce").astype(float)
+        s = pd.to_numeric(series, errors="coerce").astype(float)
         mt = ma_type.upper()
 
         if mt == "MA":
@@ -115,7 +136,6 @@ class DMXIndicator(BaseIndicator):
             from .jma import JMAIndicator
             out[i0:] = JMAIndicator._calc_jma(sub, period, 0.0)
         else:
-            # 未知类型回退到简单均线
             return s.rolling(period).mean()
 
         return pd.Series(out, index=s.index)

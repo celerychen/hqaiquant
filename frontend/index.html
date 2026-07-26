@@ -310,19 +310,14 @@
                 <input type="number" id="param-DMX-window" value="14" style="width:60px"/>
               </div>
               <div class="param-row" style="margin-top:6px">
-                <label>均线类型</label>
+                <label>平滑类型</label>
                 <select id="param-DMX-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
-                  <option value="MA" selected>MA（简单均线）</option>
-                  <option value="EMA">EMA（指数均线）</option>
+                  <option value="EMA" selected>EMA（指数均线）</option>
+                  <option value="MA">MA（简单均线）</option>
                   <option value="IIR">IIR（低通滤波）</option>
                   <option value="ONE_EURO">ONE_EURO（自适应低通）</option>
                   <option value="JMA">JMA（自适应均线）</option>
-                  <option value="NONE">无（不叠加均线）</option>
                 </select>
-              </div>
-              <div class="param-row" style="margin-top:6px">
-                <label>均线周期</label>
-                <input type="number" id="param-DMX-ma_period" value="9" style="width:60px" min="1"/>
               </div>
               <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('DMX')">添加</button>
             </div>
@@ -571,7 +566,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260727a"></script>
+<script src="/static/main.js?v=st20260727b"></script>
 
 </body>
 </html>
