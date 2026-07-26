@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260727b";
+const BUILD="st20260727c";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -912,6 +912,28 @@ function onMacdMaTypeChange(){
   document.getElementById('macd-phase-row').style.display=showPhase?'block':'none';
 }
 
+// 根据所选平滑类型，切换显示对应的额外参数输入（IIR/ONE_EURO→beta，JMA→phase）
+function onMaTypeChange(ind){
+  var t = document.getElementById('param-'+ind+'-ma_type').value;
+  var betaRow = document.getElementById('param-'+ind+'-ma_beta-row');
+  var phaseRow = document.getElementById('param-'+ind+'-ma_phase-row');
+  var betaLabel = document.getElementById('param-'+ind+'-ma_beta-label');
+  var betaInput = document.getElementById('param-'+ind+'-ma_beta');
+  if(t==='IIR'){
+    betaRow.style.display=''; phaseRow.style.display='none';
+    betaLabel.textContent='IIR beta ∈[0,1)';
+    betaInput.placeholder='默认 0.25';
+  } else if(t==='ONE_EURO'){
+    betaRow.style.display=''; phaseRow.style.display='none';
+    betaLabel.textContent='OneEuro beta ∈[0,0.1]';
+    betaInput.placeholder='默认 0.05';
+  } else if(t==='JMA'){
+    betaRow.style.display='none'; phaseRow.style.display='';
+  } else {
+    betaRow.style.display='none'; phaseRow.style.display='none';
+  }
+}
+
 function getParams(name){
   const p={};
   if(name==='MA')p.periods=document.getElementById('param-MA-periods').value.split(',').map(Number).filter(Boolean);
@@ -961,10 +983,18 @@ function getParams(name){
     p.window=parseInt(document.getElementById('param-CHOP-window').value)||14;
     p.ma_type=document.getElementById('param-CHOP-ma_type').value||'MA';
     p.ma_period=parseInt(document.getElementById('param-CHOP-ma_period').value)||9;
+    var cmb=document.getElementById('param-CHOP-ma_beta').value;
+    if(cmb!=='') p.ma_beta=parseFloat(cmb);
+    var cmp=document.getElementById('param-CHOP-ma_phase').value;
+    if(cmp!=='') p.ma_phase=parseFloat(cmp);
   }
   else if(name==='DMX'){
     p.window=parseInt(document.getElementById('param-DMX-window').value)||14;
     p.ma_type=document.getElementById('param-DMX-ma_type').value||'EMA';
+    var dmb=document.getElementById('param-DMX-ma_beta').value;
+    if(dmb!=='') p.ma_beta=parseFloat(dmb);
+    var dmp=document.getElementById('param-DMX-ma_phase').value;
+    if(dmp!=='') p.ma_phase=parseFloat(dmp);
   }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;

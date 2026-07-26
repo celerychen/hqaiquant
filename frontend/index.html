@@ -282,7 +282,7 @@
               </div>
               <div class="param-row" style="margin-top:6px">
                 <label>均线类型</label>
-                <select id="param-CHOP-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
+                <select id="param-CHOP-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;" onchange="onMaTypeChange('CHOP')">
                   <option value="MA" selected>MA（简单均线）</option>
                   <option value="EMA">EMA（指数均线）</option>
                   <option value="IIR">IIR（低通滤波）</option>
@@ -294,6 +294,14 @@
               <div class="param-row" style="margin-top:6px">
                 <label>均线周期</label>
                 <input type="number" id="param-CHOP-ma_period" value="9" style="width:60px" min="1"/>
+              </div>
+              <div class="param-row" id="param-CHOP-ma_beta-row" style="margin-top:6px;display:none">
+                <label id="param-CHOP-ma_beta-label">IIR beta</label>
+                <input type="number" id="param-CHOP-ma_beta" step="0.01" placeholder="默认随类型" style="width:70px"/>
+              </div>
+              <div class="param-row" id="param-CHOP-ma_phase-row" style="margin-top:6px;display:none">
+                <label>JMA phase（-100~100）</label>
+                <input type="number" id="param-CHOP-ma_phase" step="1" placeholder="默认 0" style="width:70px"/>
               </div>
               <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('CHOP')">添加</button>
             </div>
@@ -311,13 +319,21 @@
               </div>
               <div class="param-row" style="margin-top:6px">
                 <label>平滑类型</label>
-                <select id="param-DMX-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
+                <select id="param-DMX-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;" onchange="onMaTypeChange('DMX')">
                   <option value="EMA" selected>EMA（指数均线）</option>
                   <option value="MA">MA（简单均线）</option>
                   <option value="IIR">IIR（低通滤波）</option>
                   <option value="ONE_EURO">ONE_EURO（自适应低通）</option>
                   <option value="JMA">JMA（自适应均线）</option>
                 </select>
+              </div>
+              <div class="param-row" id="param-DMX-ma_beta-row" style="margin-top:6px;display:none">
+                <label id="param-DMX-ma_beta-label">IIR beta</label>
+                <input type="number" id="param-DMX-ma_beta" step="0.01" placeholder="默认随类型" style="width:70px"/>
+              </div>
+              <div class="param-row" id="param-DMX-ma_phase-row" style="margin-top:6px;display:none">
+                <label>JMA phase（-100~100）</label>
+                <input type="number" id="param-DMX-ma_phase" step="1" placeholder="默认 0" style="width:70px"/>
               </div>
               <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('DMX')">添加</button>
             </div>
@@ -566,7 +582,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260727b"></script>
+<script src="/static/main.js?v=st20260727c"></script>
 
 </body>
 </html>

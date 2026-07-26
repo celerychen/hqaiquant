@@ -17,6 +17,8 @@ CHOP 震荡指标 (Choppiness Index)
     window (int):     CHOP 滚动窗口，默认 14
     ma_type (str):    均线类型，取值 MA / EMA / IIR / ONE_EURO / JMA / NONE，默认 'MA'
     ma_period (int):  均线周期，默认 9
+    ma_beta (float):  仅 IIR / ONE_EURO 生效；IIR 默认 0.25（[0,1)），ONE_EURO 默认 0.05（[0,0.1]）
+    ma_phase (float): 仅 JMA 生效，相位 [-100,100]，默认 0（中性）
 """
 import numpy as np
 import pandas as pd
@@ -66,13 +68,17 @@ class ChoppinessIndexIndicator(BaseIndicator):
             ma_period = int(params.get("ma_period", 9))
             if ma_period < 1:
                 raise ValueError(f"CHOP 均线周期至少为 1，当前为 {ma_period}")
-            ma_series = self._smooth_chop(chop, ma_type, ma_period)
+            ma_series = self._smooth_chop(
+                chop, ma_type, ma_period,
+                beta=params.get("ma_beta"), phase=params.get("ma_phase")
+            )
             result[f"CHOP_MA_{ma_type}_{ma_period}"] = ma_series
 
         return result
 
     @staticmethod
-    def _smooth_chop(chop: pd.Series, ma_type: str, period: int) -> pd.Series:
+    def _smooth_chop(chop: pd.Series, ma_type: str, period: int,
+                     beta=None, phase=None) -> pd.Series:
         """
         对 CHOP 序列应用指定类型的均线，复用一个已实现的底层算法。
 
@@ -99,14 +105,17 @@ class ChoppinessIndexIndicator(BaseIndicator):
 
         if mt == "IIR":
             from .iir import apply_iir_filter
-            out[i0:] = apply_iir_filter(sub, alpha=np.float32(2.0 / (period + 1)), beta=0.25)
+            b = 0.25 if beta is None else float(beta)
+            out[i0:] = apply_iir_filter(sub, alpha=np.float32(2.0 / (period + 1)), beta=b)
         elif mt == "ONE_EURO":
             from .one_euro import OneEuroFilter
-            f = OneEuroFilter.filter_with_days(N=period, beta=0.05, freq=1.0)
+            b = 0.05 if beta is None else float(beta)
+            f = OneEuroFilter.filter_with_days(N=period, beta=b, freq=1.0)
             out[i0:] = np.array([float(f.filter(float(x))) for x in sub], dtype=np.float64)
         elif mt == "JMA":
             from .jma import JMAIndicator
-            out[i0:] = JMAIndicator._calc_jma(sub, period, 0.0)
+            ph = 0.0 if phase is None else float(phase)
+            out[i0:] = JMAIndicator._calc_jma(sub, period, ph)
         else:
             # 未知类型回退到简单均线
             return s.rolling(period).mean()
