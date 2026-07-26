@@ -73,9 +73,11 @@ class DMXIndicator(BaseIndicator):
         ).max(axis=1)
 
         # 2) 唯一的一次平滑：对 +DM / −DM / TR 各自按 selected 均线做 window 周期平滑
-        sm_plus = self._smooth_component(plus_dm, ma_type, window)
-        sm_minus = self._smooth_component(minus_dm, ma_type, window)
-        sm_tr = self._smooth_component(tr, ma_type, window)
+        #    ⚠️ +DM/−DM/TR 是「幅度」，物理上必须 ≥ 0。自适应滤波（JMA/IIR 等）在稀疏
+        #    脉冲序列上可能产生负向 overshoot，破坏 DMX∈[−1,1] 前提，故平滑后裁剪到非负。
+        sm_plus = np.maximum(self._smooth_component(plus_dm, ma_type, window), 0.0)
+        sm_minus = np.maximum(self._smooth_component(minus_dm, ma_type, window), 0.0)
+        sm_tr = np.maximum(self._smooth_component(tr, ma_type, window), 0.0)
 
         # 3) +DI / −DI（0~100 连续值）；TR 平滑值为 0（横盘无波幅）时退化为 NaN
         safe_tr = sm_tr.replace(0, np.nan)
