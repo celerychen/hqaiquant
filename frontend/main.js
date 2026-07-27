@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260727e";
+const BUILD="st20260727g";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -23,6 +23,47 @@ let currentPeriod='day';  // day / min5 / min15 / min30 / min60
 let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
 // 前端内存缓存：key=code|period|adjust|limit|start|end -> API 完整响应。命中则不发网络请求，秒开。
 const klineCache = new Map();
+// 指标计算结果前端内存缓存：相同(指标+参数+标的+周期+复权+窗口)的请求直接命中，跳过网络与后端重算。
+// 内存缓存，刷新/关闭页面即清空（天然对应「刷通达信→硬刷浏览器」的心智，不会像 .bin 那样陈旧残留）。
+const indicatorCache = new Map();
+
+function indicatorCacheKey(name, params, start, end){
+  return [
+    name,
+    currentCode,
+    currentPeriod,
+    currentAdjust,
+    currentLimit,
+    currentSource,
+    start || '',
+    end || '',
+    JSON.stringify(params || {})
+  ].join('|');
+}
+
+// 带缓存的指标请求：命中则直接返回缓存的 API 响应，否则 fetchJSON(/api/indicator) 并写入缓存。
+// 覆盖 addIndicator 内全部 4 条路径（ZIGZAG/CHAN/SUPERTREND/通用），缓存逻辑只此一处。
+async function fetchIndicatorCached(name, params, start, end){
+  const key = indicatorCacheKey(name, params, start, end);
+  const hit = indicatorCache.get(key);
+  if(hit){
+    console.log('[indicatorCache] HIT', name, JSON.stringify(params));
+    return hit;                       // 命中：直接返回，跳过后端重算
+  }
+  const json = await fetchJSON(API+'/api/indicator', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      code:currentCode, indicator:name, params,
+      start_date:start||null, end_date:end||null,
+      limit:currentLimit, period:currentPeriod, adjust:currentAdjust, source:currentSource
+    })
+  });
+  if(indicatorCache.size > 500) indicatorCache.clear();  // 简单容量保护，避免长会话跨多票无限增长
+  indicatorCache.set(key, json);
+  return json;
+}
+
 let addedIndicators=[];
 let currentSignals=[];
 let currentStrategy='boma';
@@ -54,7 +95,7 @@ const INDICATOR_WINDOWS = {
 };
 
 // 叠加到K线的指标
-const OVERLAY_INDICATORS = ['MA', 'EMA', 'BOLL', 'IIR', 'ONE_EURO', 'JMA'];
+const OVERLAY_INDICATORS = ['MA', 'EMA', 'BOLL', 'IIR', 'ONE_EURO', 'JMA', 'DONCHIAN'];
 
 // 叠加到成交量的指标
 const VOL_OVERLAY_INDICATORS = ['VOL'];
@@ -1036,6 +1077,9 @@ function getParams(name){
     var dmp=document.getElementById('param-DMX-ma_phase').value;
     if(dmp!=='') p.ma_phase=parseFloat(dmp);
   }
+  else if(name==='DONCHIAN'){
+    p.window=parseInt(document.getElementById('param-DONCHIAN-window').value)||20;
+  }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
     p.deviation=parseFloat(document.getElementById('param-ZIGZAG-deviation').value)||5;
@@ -1065,21 +1109,7 @@ async function addIndicator(name){
     try{
       const start=document.getElementById('startDateInput').value.trim();
       const end=document.getElementById('endDateInput').value.trim();
-      const json=await fetchJSON(API+'/api/indicator',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({
-          code:currentCode,
-          indicator:name,
-          params:params,
-          start_date:start||null,
-          end_date:end||null,
-          limit:currentLimit,
-          period:currentPeriod,
-          adjust:currentAdjust,
-          source:currentSource
-        })
-      });
+      const json=await fetchIndicatorCached(name, params, start, end);
       zigzagData=json.data;  // 保存 ZigZag 数据
       // 把 ZigZag 加入 addedIndicators，这样"已显示指标"列表里能看到它
       const key='ZIGZAG';
@@ -1102,21 +1132,7 @@ async function addIndicator(name){
       // 窗口参数传给后端，保证返回的日期与K线蜡烛一一对齐。
       const start=document.getElementById('startDateInput').value.trim();
       const end=document.getElementById('endDateInput').value.trim();
-      const json=await fetchJSON(API+'/api/indicator',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({
-          code:currentCode,
-          indicator:name,
-          params:params,
-          start_date:start||null,
-          end_date:end||null,
-          limit:currentLimit,
-          period:currentPeriod,
-          adjust:currentAdjust,
-          source:currentSource
-        })
-      });
+      const json=await fetchIndicatorCached(name, params, start, end);
       chanData=json.data;  // 保存缠论数据
       chanZsMode=(params&&params.zs_mode)||'peak';  // 中枢画法：peak=震荡带[DD,GG] / strict=正统[ZD,ZG]
       const key='CHAN';
@@ -1138,21 +1154,7 @@ async function addIndicator(name){
       // 再按当前可见窗口(start/end/limit)切片返回，保证与K线蜡烛日期一一对齐。
       const start=document.getElementById('startDateInput').value.trim();
       const end=document.getElementById('endDateInput').value.trim();
-      const json=await fetchJSON(API+'/api/indicator',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({
-          code:currentCode,
-          indicator:name,
-          params:params,
-          start_date:start||null,
-          end_date:end||null,
-          limit:currentLimit,
-          period:currentPeriod,
-          adjust:currentAdjust,
-          source:currentSource
-        })
-      });
+      const json=await fetchIndicatorCached(name, params, start, end);
       supertrendData=json.data;  // 保存 SuperTrend 数据
       const key='SUPERTREND';
       const existingIdx=addedIndicators.findIndex(i=>i.key===key);
@@ -1183,7 +1185,7 @@ async function addIndicator(name){
   try{
     const start=document.getElementById('startDateInput').value.trim();
     const end=document.getElementById('endDateInput').value.trim();
-    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:name,params,start_date:start||null,end_date:end||null,limit:currentLimit,period:currentPeriod,adjust:currentAdjust,source:currentSource})});
+    const json=await fetchIndicatorCached(name, params, start, end);
     const ind={name,params,data:json.data,key};
     addedIndicators.push(ind);
     updateAddedList();
@@ -1208,7 +1210,7 @@ async function refreshIndicator(ind){
   const start=document.getElementById('startDateInput').value.trim();
   const end=document.getElementById('endDateInput').value.trim();
   try{
-    const json=await fetchJSON(API+'/api/indicator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:currentCode,indicator:ind.name,params:ind.params,start_date:start||null,end_date:end||null,limit:currentLimit,period:currentPeriod,adjust:currentAdjust,source:currentSource})});
+    const json=await fetchIndicatorCached(ind.name, ind.params, start, end);
     ind.data=json.data;
   }catch(e){console.warn('刷新指标失败',e);}
 }
@@ -1767,7 +1769,7 @@ function buildOverlay(klineData){
   const colors=['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
   let ci=0;
   for(const ind of addedIndicators){
-    if(!['MA','EMA','BOLL','IIR','ONE_EURO','JMA'].includes(ind.name))continue;
+    if(!['MA','EMA','BOLL','IIR','ONE_EURO','JMA','DONCHIAN'].includes(ind.name))continue;
     const m={};for(const row of ind.data)m[row.date]=row;
     // 收集所有非空 key（不依赖 ind.data[0]，避免空行导致丢失列）
     const keys=new Set();
@@ -1776,9 +1778,18 @@ function buildOverlay(klineData){
         if(k!=='date'&&k!=='close')keys.add(k);
       }
     }
+    const isDon = ind.name==='DONCHIAN';
     for(const key of keys){
       const vals=dates.map(d=>m[d]?m[d][key]??null:null);
-      series.push({name:key,type:'line',data:vals,smooth:false,symbol:'none',lineStyle:{width:1.5,color:colors[ci%colors.length]},itemStyle:{color:colors[ci%colors.length]},z:10});
+      let color, ltype='solid', lw=1.5;
+      if(isDon){
+        // 唐奇安通道：统一配色，中轨实线、上下轨虚线
+        color='#d2a8ff';
+        if(key.includes('DC_UP_')||key.includes('DC_LOW_')) ltype='dashed';
+      } else {
+        color=colors[ci%colors.length];
+      }
+      series.push({name:key,type:'line',data:vals,smooth:false,symbol:'none',lineStyle:{width:lw,type:ltype,color:color},itemStyle:{color:color},z:10});
       ci++;
     }
   }

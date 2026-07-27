@@ -390,8 +390,10 @@ async def get_indicator(req: IndicatorRequest):
         result = result[mask]
 
         # 4. 截断到 limit（仅在没有指定日期范围时使用）
+        #    limit<=0（分钟视图的 currentLimit=0）视为「不截断，返回全量计算结果」，
+        #    与 K 线接口 limit<=0→全量 的语义保持一致；否则 tail(0) 会返回空数据。
         result = result.sort_values("date").reset_index(drop=True)
-        if not (req.start_date or req.end_date):
+        if not (req.start_date or req.end_date) and (req.limit or 0) > 0:
             result = result.tail(req.limit)
 
         # 5. 日期格式化：分钟线保留时分，日线仅日期
