@@ -4,6 +4,8 @@ FastAPI 后端主入口
 import sys
 import os
 import re
+import json
+import math
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 import numpy as np
@@ -30,6 +32,13 @@ from backend.core.data_fetcher import (
 from backend.core.indicators import IndicatorRegistry
 from backend.core import downloader
 from backend.api.labels import router as labels_router
+from backend.core import tdx_source
+from backend.core.tdx_source import (
+    get_kline as tdx_get_kline, scan_stocks, _is_stock, ensure_name_cache,
+    get_config, CACHE_DIR, parse_day_file,
+)
+from backend.core.sector_source import get_sectors
+from backend.core import return_cache as rc
 
 
 # ── 工具函数 ────────────────────────────────────────────────────────────────────
@@ -430,6 +439,393 @@ async def get_indicator(req: IndicatorRequest):
 
 
 # ─────────────────────────────────────────────
+# RPS 分析（横截面相对强弱）
+# ─────────────────────────────────────────────
+RPS_CANONICAL_DAYS = [5, 10, 20, 30, 60, 100]
+RPS_CACHE_FILE = os.path.join(CACHE_DIR, "rps_cache.json")
+RPS_MEM_CACHE = {}   # key f"{scope}|{as_of}|{days}" -> 完整 RPS 行列表（canonical days）
+_RPS_CACHE_LOCK = threading.Lock()
+
+
+def _load_rps_disk():
+    global RPS_MEM_CACHE
+    with _RPS_CACHE_LOCK:
+        if RPS_MEM_CACHE:
+            return
+        if os.path.exists(RPS_CACHE_FILE):
+            try:
+                with open(RPS_CACHE_FILE, "r", encoding="utf-8") as f:
+                    RPS_MEM_CACHE = json.load(f)
+            except Exception:
+                RPS_MEM_CACHE = {}
+
+
+def _save_rps_disk():
+    with _RPS_CACHE_LOCK:
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(RPS_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(RPS_MEM_CACHE, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+
+def _get_as_of(root):
+    """基准交易日 = 最新交易日（用每日交易的上证指数最后一根近似，单次文件读取）。"""
+    try:
+        df = parse_day_file("sh000001", root)
+        if df is not None and not df.empty:
+            return pd.Timestamp(df.index.max())
+    except Exception:
+        pass
+    return None
+
+
+def _compute_stock_returns(codes, days, root):
+    """
+    返回 (ret_map, as_of)。ret_map: code -> (last_date, {N: ret})。
+    后复权(hfq)口径；as_of 锚定全市场最新交易日，仅保留当日有交易的标的。
+    """
+    max_days = max(days)
+    ret_map = {}
+    last_dates = []
+    for code in codes:
+        try:
+            df = tdx_get_kline(code, adjust="hfq", root=root, limit=max_days + 5, online=False)
+        except Exception:
+            continue
+        if df is None or df.empty or "close" not in df.columns or len(df) < 2:
+            continue
+        closes = df["close"].values.astype(float)
+        dates = df["date"].values
+        last = pd.Timestamp(dates[-1])
+        last_dates.append(last)
+        idx = len(closes) - 1
+        row = {}
+        for N in days:
+            j = idx - N
+            if j < 0:
+                row[N] = np.nan
+            else:
+                row[N] = closes[idx] / closes[j] - 1.0
+        ret_map[code] = (last, row)
+    if not last_dates:
+        return {}, None
+    as_of = max(last_dates)
+    # 只保留在 as_of 当天有交易的标的（锚定基准日；当天停牌则排除，复牌自动回归）
+    ret_map = {c: (last, row) for c, (last, row) in ret_map.items() if last == as_of}
+    return ret_map, as_of
+
+
+def _build_entities(scope, ret_map, days, root):
+    """返回 [(code, name, {N: ret})]。all_stock 用个股；industry/concept 用成分股等权聚合。"""
+    if scope == "all_stock":
+        name_map = ensure_name_cache(root)
+        return [(code, name_map.get(code, code), row) for code, (_, row) in ret_map.items()]
+    # 行业/概念：成分股后复权收益等权聚合得到板块相对强弱
+    sec = get_sectors().get(scope, {})
+    entities = []
+    for sname, sinfo in sec.items():
+        members = [m for m in sinfo.get("members", []) if m[:2] in ("sh", "sz")]
+        per_n = {N: [] for N in days}
+        for m in members:
+            if m in ret_map:
+                _, row = ret_map[m]
+                for N in days:
+                    v = row.get(N)
+                    if v is not None and not (isinstance(v, float) and np.isnan(v)):
+                        per_n[N].append(v)
+        agg = {}
+        ok = False
+        for N in days:
+            if per_n[N]:
+                agg[N] = float(np.mean(per_n[N]))
+                ok = True
+        if ok:
+            entities.append((sinfo.get("code", sname), sname, agg))
+    return entities
+
+
+def _rank_full(rows_data, days):
+    """对 ret_N 做横截面百分位排名 -> rps_N（RPS 标准定义，*100，非 min-max/z-score）。"""
+    df = pd.DataFrame(rows_data)
+    for N in days:
+        df[f"rps_{N}"] = df[f"ret_{N}"].rank(pct=True, method="average") * 100
+    out = []
+    for _, r in df.iterrows():
+        rec = {"code": r["code"], "name": r["name"]}
+        for N in days:
+            v = r[f"rps_{N}"]
+            rec[f"rps_{N}"] = None if pd.isna(v) else round(float(v), 2)
+        out.append(rec)
+    return out
+
+
+def _stock_within_group_entities(groups, ret_map, days, root):
+    """
+    组内百分位排名（个股 RPS）：每只票的 N 日收益，在其所属行业/概念成员内的百分位排名。
+    返回 [{code, name, group, rps_N...}]。
+    - 行业：每票归属唯一行业 -> 每票一行（group=行业名）。
+    - 概念：一票可多概念 -> 每票按所属概念各一行。
+    组内样本不足 2 不排名（rps 置 None）。
+    """
+    name_map = ensure_name_cache(root)
+    rows = []
+    for gname, members in groups.items():
+        data = []
+        for m in members:
+            if m in ret_map:
+                _, row = ret_map[m]
+                data.append({"code": m, "group": gname,
+                             **{f"ret_{N}": row.get(N, np.nan) for N in days}})
+        if not data:
+            continue
+        gdf = pd.DataFrame(data)
+        if len(gdf) >= 2:
+            for N in days:
+                gdf[f"rps_{N}"] = gdf[f"ret_{N}"].rank(pct=True, method="average") * 100
+            for _, r in gdf.iterrows():
+                rows.append({
+                    "code": r["code"], "name": name_map.get(r["code"], r["code"]), "group": gname,
+                    **{f"rps_{N}": (None if pd.isna(r[f"rps_{N}"]) else round(float(r[f"rps_{N}"]), 2)) for N in days},
+                })
+        else:
+            for d in data:
+                rows.append({"code": d["code"], "name": name_map.get(d["code"], d["code"]), "group": gname,
+                             **{f"rps_{N}": None for N in days}})
+    return rows
+
+
+def _compute_rps_full(scope, days, root):
+    """
+    计算完整 RPS 矩阵（按 days），返回 (full_rows, as_of, breadth)。
+    scope ∈ {all_stock, stock_industry, stock_concept, industry_index, concept_index}。
+
+    两族含义：
+    - 个股 RPS（stock_industry/stock_concept）：每只票 N 日收益，在"同行业/同概念"内的百分位排名。
+    - 板块指数 RPS（industry_index/concept_index）：每个板块（成分股等权合成）N 日收益，在"所有板块"间的百分位排名。
+    - all_stock：全市场个股排名。
+    """
+    name_map = ensure_name_cache(root)
+    if scope == "all_stock":
+        codes = [c for c, _ in scan_stocks(root) if _is_stock(c)]
+        ret_map, as_of = _compute_stock_returns(codes, days, root)
+        if as_of is None:
+            return [], None, None
+        rows_data = [{"code": code, "name": name_map.get(code, code),
+                      **{f"ret_{N}": row.get(N, np.nan) for N in days}}
+                     for code, (_, row) in ret_map.items()]
+        return _rank_full(rows_data, days), as_of, _compute_breadth(pd.DataFrame(rows_data), days)
+    if scope in ("industry_index", "concept_index"):
+        # 板块指数 RPS：复用成分股等权聚合（即"行业指数/概念指数"的载体，无需另寻指数文件）
+        inner = "industry" if scope == "industry_index" else "concept"
+        sec = get_sectors().get(inner, {})
+        codes = list({m for info in sec.values() for m in info.get("members", []) if m[:2] in ("sh", "sz")})
+        ret_map, as_of = _compute_stock_returns(codes, days, root)
+        if as_of is None:
+            return [], None, None
+        entities = _build_entities(inner, ret_map, days, root)  # [(code, name, agg)]
+        rows_data = [{"code": c, "name": n, **{f"ret_{N}": agg.get(N, np.nan) for N in days}} for c, n, agg in entities]
+        return _rank_full(rows_data, days), as_of, _compute_breadth(pd.DataFrame(rows_data), days)
+    if scope in ("stock_industry", "stock_concept"):
+        inner = "industry" if scope == "stock_industry" else "concept"
+        sec = get_sectors().get(inner, {})
+        groups = {name: [m for m in info.get("members", []) if m[:2] in ("sh", "sz")] for name, info in sec.items()}
+        allm = list({m for ms in groups.values() for m in ms})
+        ret_map, as_of = _compute_stock_returns(allm, days, root)
+        if as_of is None:
+            return [], None, None
+        rows = _stock_within_group_entities(groups, ret_map, days, root)
+        # 组内排名无全局市场宽度意义，breadth 置 None（前端宽度卡仅对全市场/板块指数口径显示）
+        return rows, as_of, None
+    raise ValueError("未知 scope: " + scope)
+
+
+def _compute_breadth(df, days):
+    """
+    市场宽度（breadth）摘要：基于 N 日涨幅(ret_N)的真实分布，而非 RPS 百分位
+    （RPS 是群体内百分位，分布天然近似均匀，用它做宽度无意义）。
+    返回 {N: {...}}，前端按所选天数取用。
+    """
+    out = {}
+    # 固定收益档位（左跌→右涨），绿→红配色在前端映射
+    edges = [-1e9, -0.15, -0.10, -0.05, 0.0, 0.05, 0.10, 0.15, 1e9]
+    labels = ["≤-15%", "-15~-10", "-10~-5", "-5~0", "0~+5", "+5~+10", "+10~+15", "≥+15"]
+    for N in days:
+        col = f"ret_{N}"
+        if col not in df.columns:
+            out[N] = {"total": 0}
+            continue
+        s = df[col].dropna().astype(float)
+        n = len(s)
+        if n == 0:
+            out[N] = {"total": 0}
+            continue
+        up = int((s > 0).sum())
+        down = int((s < 0).sum())
+        flat = n - up - down
+        counts = [int(((s >= edges[i]) & (s < edges[i + 1])).sum()) for i in range(len(edges) - 1)]
+        pcts = [round(c / n * 100, 1) for c in counts]
+        out[N] = {
+            "total": n,
+            "up_count": up, "up_pct": round(up / n * 100, 1),
+            "down_count": down, "down_pct": round(down / n * 100, 1),
+            "flat_count": flat, "flat_pct": round(flat / n * 100, 1),
+            "avg_ret": round(float(s.mean()) * 100, 2),
+            "median_ret": round(float(s.median()) * 100, 2),
+            "bracket_labels": labels,
+            "bracket_counts": counts,
+            "bracket_pct": pcts,
+        }
+    return out
+
+
+def _select_rows(full, days, top_pct, as_of):
+    sb = f"rps_{max(days)}"
+    rows = [r for r in full if r.get(sb) is not None]
+    rows.sort(key=lambda r: r[sb], reverse=True)
+    n = len(rows)
+    k = max(1, math.ceil(n * top_pct / 100.0))
+    rows = rows[:k]
+    out = []
+    for r in rows:
+        rec = {"code": r["code"], "name": r["name"]}
+        if "group" in r and r["group"]:
+            rec["group"] = r["group"]
+        for d in days:
+            rec[f"rps_{d}"] = r.get(f"rps_{d}")
+        out.append(rec)
+    return {
+        "as_of_date": as_of.strftime("%Y-%m-%d") if as_of else None,
+        "scope": None, "top_pct": top_pct, "days": list(days),
+        "rows": out,
+    }
+
+
+def compute_rps(days, scope, top_pct):
+    """RPS 主流程：N 日涨幅 -> 横截面百分位排名 -> 取 Top%。结果落盘缓存。"""
+    VALID = ("all_stock", "stock_industry", "stock_concept", "industry_index", "concept_index")
+    if scope not in VALID:
+        raise ValueError("scope 必须是 " + " / ".join(VALID))
+    root = get_config()["vipdoc_root"]
+    _load_rps_disk()
+    as_of = _get_as_of(root)
+    key = None
+    if as_of is not None:
+        key = f"{scope}|{as_of.strftime('%Y-%m-%d')}|{','.join(map(str, sorted(days)))}"
+        with _RPS_CACHE_LOCK:
+            entry = RPS_MEM_CACHE.get(key)
+        if entry is not None:
+            full = entry["full"] if isinstance(entry, dict) else entry
+            breadth = entry.get("breadth") if isinstance(entry, dict) else None
+            res = _select_rows(full, days, top_pct, as_of)
+            res["scope"] = scope
+            res["breadth"] = breadth
+            return res
+    # 缓存未命中 -> 全量计算（耗时，hfq 历史不可变故落盘复用）
+    full, as_of, breadth = _compute_rps_full(scope, list(days), root)
+    if as_of is None:
+        raise ValueError("无法确定基准交易日，无法计算 RPS")
+    if key is None:
+        key = f"{scope}|{as_of.strftime('%Y-%m-%d')}|{','.join(map(str, sorted(days)))}"
+    with _RPS_CACHE_LOCK:
+        RPS_MEM_CACHE[key] = {"full": full, "breadth": breadth}
+    _save_rps_disk()
+    res = _select_rows(full, days, top_pct, as_of)
+    res["scope"] = scope
+    res["breadth"] = breadth
+    return res
+
+
+def compute_sector_kline(scope, name, adjust, period, limit):
+    """板块合成 K 线：成分股等权 O/H/L/C 均值（用于点击板块行显示 K 线）。"""
+    sec = get_sectors().get(scope, {})
+    sinfo = sec.get(name)
+    if not sinfo:
+        return pd.DataFrame()
+    members = [m for m in sinfo.get("members", []) if m[:2] in ("sh", "sz")]
+    minute = bool(period) and period != "day"
+    frames = []
+    for m in members:
+        try:
+            if minute:
+                from backend.core.tdx_source import get_kline_minute
+                df = get_kline_minute(m, period=period, adjust=adjust, limit=limit or 750, online=False)
+            else:
+                df = tdx_get_kline(m, adjust=adjust, limit=limit or 750, online=False)
+        except Exception:
+            continue
+        if df is None or df.empty:
+            continue
+        sub = df[["date", "open", "high", "low", "close", "volume"]].copy()
+        sub["date"] = pd.to_datetime(sub["date"])
+        sub = sub.set_index("date")
+        frames.append(sub)
+    if not frames:
+        return pd.DataFrame()
+    all_df = pd.concat(frames)
+    grp = all_df.groupby(level=0).mean(numeric_only=True).reset_index()
+    if "close" in grp.columns and "pctChg" not in grp.columns:
+        grp["pctChg"] = grp["close"].pct_change() * 100
+    return grp
+
+
+class RpsRequest(BaseModel):
+    days: list = [5, 10, 20, 30, 60, 100]
+    scope: str = "all_stock"
+    top_pct: int = 20
+
+
+@app.post("/api/rps")
+async def api_rps(req: RpsRequest):
+    """RPS 横截面相对强弱排名。"""
+    try:
+        return await run_in_threadpool(
+            compute_rps, list(req.days), req.scope, int(req.top_pct)
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/sector-kline")
+async def api_sector_kline(
+    scope: str = Query("industry"),
+    name: str = Query(""),
+    adjust: str = Query("hfq"),
+    period: str = Query("day"),
+    limit: int = Query(500),
+):
+    """板块合成 K 线（成分股等权），形状同 /api/kline，用于点击板块行显示 K 线。"""
+    try:
+        df = await run_in_threadpool(compute_sector_kline, scope, name, adjust, period, limit)
+        if df is None or df.empty:
+            raise HTTPException(status_code=404, detail=f"板块 {name} 无数据")
+        cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
+        cols = [c for c in cols if c in df.columns]
+        records = df[cols].copy()
+        if period != "day":
+            records["date"] = records["date"].astype(str)
+        else:
+            records["date"] = records["date"].astype(str).str[:10]
+        for col in ["open", "high", "low", "close", "pctChg"]:
+            if col in records.columns:
+                records[col] = records[col].round(3)
+        records = records.replace({np.nan: None})
+        return {
+            "code": name, "name": name,
+            "data": records.to_dict(orient="records"),
+            "is_index": True, "adjust_applied": "noright",
+            "period": period or "day", "source": "tdx",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ─────────────────────────────────────────────
 # ─────────────────────────────────────
 # BOMA 策略回测
 # ─────────────────────────────────────
@@ -628,6 +1024,76 @@ async def cancel_download(adjust: str = Query(..., pattern="^(qfq|noright)$")):
         event.set()  # 通知线程取消
 
     return {"status": "cancelling", "adjust": adjust}
+
+
+# ─────────────────────────────────────────────
+# N 日涨幅二进制缓存构建 API
+# ─────────────────────────────────────────────
+_ret_cache_state: dict = {
+    "running": False,
+    "only": None,
+    "started_at": None,
+    "finished_at": None,
+    "stats": {},
+    "last_error": None,
+}
+_ret_cache_lock = Lock()
+
+
+def _run_build_return_cache(only):
+    with _ret_cache_lock:
+        _ret_cache_state["running"] = True
+        _ret_cache_state["only"] = only
+        _ret_cache_state["started_at"] = datetime.now().isoformat(timespec="seconds")
+        _ret_cache_state["finished_at"] = None
+        _ret_cache_state["stats"] = {}
+        _ret_cache_state["last_error"] = None
+    try:
+        def _cb(scope, done, total, stats):
+            with _ret_cache_lock:
+                _ret_cache_state["stats"] = {
+                    "running": dict(stats),
+                    "progress": {scope: {"done": done, "total": total}},
+                }
+        rc.build_all(root=get_config()["vipdoc_root"], progress_cb=_cb, only=only)
+        # 重新统计落盘文件数
+        import os
+        def _count(d):
+            return len([f for f in os.listdir(d) if f.endswith(".bin")]) if os.path.isdir(d) else 0
+        final = {
+            "stock": _count(rc.STOCK_DIR),
+            "industry": _count(rc.IND_DIR),
+            "concept": _count(rc.CONCEPT_DIR),
+        }
+        with _ret_cache_lock:
+            _ret_cache_state["stats"] = {"files": final}
+    except Exception as e:
+        with _ret_cache_lock:
+            _ret_cache_state["last_error"] = str(e)
+    finally:
+        with _ret_cache_lock:
+            _ret_cache_state["running"] = False
+            _ret_cache_state["finished_at"] = datetime.now().isoformat(timespec="seconds")
+
+
+@app.post("/api/build-return-cache")
+async def build_return_cache(only: Optional[str] = Query(None)):
+    """后台构建 N 日涨幅二进制缓存（每标的一个 .bin）。only=stock|industry|concept，不传=全部。"""
+    if only not in (None, "stock", "industry", "concept"):
+        raise HTTPException(status_code=400, detail="only 必须是 stock|industry|concept 之一")
+    with _ret_cache_lock:
+        if _ret_cache_state["running"]:
+            return {"ok": False, "msg": "构建任务进行中", "state": dict(_ret_cache_state)}
+    t = Thread(target=_run_build_return_cache, args=(only,), daemon=True)
+    t.start()
+    return {"ok": True, "msg": "已启动 N 日涨幅缓存构建", "only": only}
+
+
+@app.get("/api/return-cache-status")
+async def return_cache_status():
+    """查询 N 日涨幅缓存构建进度 / 落盘文件数。"""
+    with _ret_cache_lock:
+        return dict(_ret_cache_state)
 
 
 if __name__ == "__main__":

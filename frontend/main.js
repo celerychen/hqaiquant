@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260727g";
+const BUILD="st20260728b";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -115,7 +115,7 @@ function toast(msg,type='success'){const el=document.getElementById('toast');el.
 async function fetchJSON(url, opts = {}) {
   // 添加超时处理（30秒）
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
+  const timeout = setTimeout(() => controller.abort(), 120000);
   
   try {
     const r = await fetch(url, { ...opts, signal: controller.signal });
@@ -197,8 +197,158 @@ function selectStock(idx){
 function switchNav(tab){
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('nav-'+tab).classList.add('active');
-  ['data','factor','strategy','model'].forEach(t=>document.getElementById('panel-'+t).classList.remove('visible'));
-  document.getElementById('panel-'+tab).classList.add('visible');
+  ['data','factor','strategy','model','market'].forEach(t=>{const p=document.getElementById('panel-'+t); if(p)p.classList.remove('visible');});
+  const cp=document.getElementById('panel-'+tab); if(cp)cp.classList.add('visible');
+  // 进入「当日大盘分析」时默认隐藏右侧 K 线区，点表格行后再显示
+  const cc=document.getElementById('charts-container'); if(cc) cc.style.display = (tab==='market') ? 'none' : '';
+}
+
+/* RPS 大盘分析 */
+function loadRps(){
+  const days = Array.from(document.querySelectorAll('#rps-days input:checked')).map(c=>parseInt(c.value,10));
+  const scopeEl = document.querySelector('input[name="rps-scope"]:checked');
+  const scope = scopeEl ? scopeEl.value : 'all_stock';
+  if(!days.length){ toast('请至少选择一个 RPS 天数','error'); return; }
+  const topPct = parseInt(document.getElementById('rps-toppct').value,10) || 20;
+  const st = document.getElementById('rps-status'); if(st) st.textContent='计算中...';
+  showLoading('计算 RPS...');
+  fetchJSON(API+'/api/rps', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({days, scope, top_pct:topPct})})
+    .then(json=>{
+      _rpsLastRows = json.rows||[]; _rpsLastDays = json.days||days; _rpsLastScope = scope;
+      renderRpsTable(_rpsLastRows, _rpsLastDays, scope);
+      renderBreadth(json);
+      if(st) st.textContent = '已完成 · 基准日 '+(json.as_of_date||'')+' · 共 '+((json.rows||[]).length)+' 条';
+      toast('RPS 分析完成','success');
+    })
+    .catch(e=>{ if(st) st.textContent=''; toast(e.message,'error'); })
+    .finally(()=>hideLoading());
+}
+
+function renderRpsTable(rows, days, scope){
+  const tbl = document.getElementById('rps-table');
+  if(!tbl) return;
+  if(!rows || !rows.length){ tbl.innerHTML='<div style="padding:12px;color:var(--muted);font-size:12px;">无数据</div>'; return; }
+  const hasGroup = rows.some(r=>r.group);
+  let html = '<table class="rps-table"><thead><tr><th>#</th><th>代码</th><th>名称</th>';
+  if(hasGroup) html += '<th>分组</th>';
+  days.forEach(d=> html += '<th class="sortable" onclick="sortRpsBy('+d+')">'+d+'日</th>');
+  html += '</tr></thead><tbody>';
+  rows.forEach((r,i)=>{
+    const nm = (r.name||'').replace(/'/g,"\\'");
+    const grp = (r.group||'').replace(/'/g,"\\'");
+    html += '<tr onclick="selectRpsRow(\''+r.code+'\',\''+scope+'\',\''+nm+'\')">';
+    html += '<td>'+(i+1)+'</td><td>'+r.code+'</td><td>'+(r.name||'')+'</td>';
+    if(hasGroup) html += '<td>'+(r.group||'')+'</td>';
+    days.forEach(d=>{
+      const v = r['rps_'+d];
+      let cls='', txt='—';
+      if(v!=null){ txt = v.toFixed(1); cls = v>=90?'rps-hi':(v>=70?'rps-mid':''); }
+      else { cls='rps-na'; }
+      html += '<td class="'+cls+'">'+txt+'</td>';
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table>';
+  tbl.innerHTML = html;
+}
+
+/* 点表头按某天 RPS 重排（默认按最长周期） */
+let _rpsLastRows=null, _rpsLastDays=null, _rpsLastScope=null;
+function sortRpsBy(d){
+  if(!_rpsLastRows) return;
+  const rows = _rpsLastRows.slice().sort((a,b)=> (b['rps_'+d]!=null?b['rps_'+d]:-1) - (a['rps_'+d]!=null?a['rps_'+d]:-1));
+  renderRpsTable(rows, _rpsLastDays, _rpsLastScope);
+}
+
+function renderBreadth(json){
+  const card = document.getElementById('breadth-card');
+  if(!card) return;
+  const b = json.breadth;
+  if(!b || !json.days || !json.days.length){ card.style.display='none'; return; }
+  const N = json.days.reduce((a,c)=>Math.max(a,c), 0);   // 默认按所选最长周期
+  const bd = b[N];
+  if(!bd || !bd.total){ card.style.display='none'; return; }
+  const isSector = json.scope && json.scope.indexOf('_index') >= 0;
+  const pcts = bd.bracket_pct || [];
+  const labels = bd.bracket_labels || [];
+  const maxPct = Math.max.apply(null, pcts.concat([1]));
+  let bars = '';
+  for(let i=0;i<labels.length;i++){
+    const h = Math.max(1.5, pcts[i] / maxPct * 100);
+    bars += '<div class="breadth-bin">'
+          + '<div class="bb-pct">'+(pcts[i]!=null?pcts[i]:'')+'%</div>'
+          + '<div class="bb-bar" style="height:'+h.toFixed(1)+'%;background:'+breadthColor(i,labels.length)+'"></div>'
+          + '</div>';
+  }
+  let labs = '';
+  for(let i=0;i<labels.length;i++){ labs += '<span>'+labels[i]+'</span>'; }
+  const sign = v => (v>0?'+':'') + v;
+  const title = (isSector ? '板块宽度' : '市场宽度') + ' · ' + N + '日';
+  card.innerHTML =
+    '<div class="breadth-head"><span class="breadth-title">'+title+'</span>'
+    + '<span class="breadth-date">基准日 '+(json.as_of_date||'')+'</span></div>'
+    + '<div class="breadth-stats">'
+    +   bstat(bd.total, '纳入统计')
+    +   bstat(bd.up_pct+'%', '上涨占比('+bd.up_count+')')
+    +   bstat(sign(bd.avg_ret)+'%', '平均'+N+'日收益')
+    +   bstat(sign(bd.median_ret)+'%', '中位'+N+'日收益')
+    + '</div>'
+    + '<div class="breadth-bars">'+bars+'</div>'
+    + '<div class="breadth-labels">'+labs+'</div>'
+    + '<div class="breadth-foot">收益分布（左跌→右涨，绿→红）。右侧红柱越高、上涨占比越接近 100%，'+(isSector?'板块':'市场')+'越呈普涨宽度行情。</div>';
+  card.style.display='';
+}
+function bstat(v, l){
+  return '<div class="breadth-stat"><span class="bs-v">'+v+'</span><span class="bs-l">'+l+'</span></div>';
+}
+function breadthColor(i, n){
+  const hue = 130 - (130 * i / Math.max(1, n-1)); // 130=绿(弱) → 0=红(强)
+  return 'hsl('+hue.toFixed(0)+',65%,48%)';
+}
+
+function selectRpsRow(code, scope, name){
+  const cc = document.getElementById('charts-container'); if(cc) cc.style.display='';
+  if(scope==='all_stock' || scope==='stock_industry' || scope==='stock_concept'){
+    const inp = document.getElementById('stockCodeInput');
+    if(inp) inp.value = code;
+    currentCode = code;
+    loadKline();
+  } else {
+    selectRpsSector(scope, name);
+  }
+}
+
+async function selectRpsSector(scope, name){
+  showLoading('加载板块K线...');
+  try{
+    const innerScope = (scope==='industry_index')?'industry':(scope==='concept_index')?'concept':scope;
+    const url = API+'/api/sector-kline?scope='+encodeURIComponent(innerScope)+'&name='+encodeURIComponent(name)+'&adjust=hfq&period=day&limit=500';
+    const json = await fetchJSON(url);
+    renderExternalKline(json, name);
+    toast(name+' 板块K线加载成功','success');
+  }catch(e){ toast(e.message,'error'); }finally{ hideLoading(); }
+}
+
+function renderExternalKline(json, name){
+  if(!json || !json.data || !json.data.length){ toast('该板块无K线数据','error'); return; }
+  currentKlineData = json.data;
+  currentSignals = [];
+  currentStockName = name || (json.name||'');
+  const tb = document.getElementById('chartToolbar'); if(tb) tb.style.display='flex';
+  const ag = document.getElementById('adjustGroup'); if(ag) ag.style.display = json.is_index ? 'none' : 'flex';
+  sharedZoom = applyDateWindowToZoom(null);
+  Object.values(INDICATOR_WINDOWS).forEach(function(w){ if(w.id!=='chart-equity'){ var el=document.getElementById(w.id); if(el) el.style.display='none'; } });
+  [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx].forEach(function(c){ if(c&&!c.isDisposed()) c.dispose(); });
+  chartsInitialized=false;
+  initCharts();
+  renderKline(currentKlineData, currentStockName||name||'');
+  renderVolume(currentKlineData);
+  if(currentKlineData.length){
+    const si=document.getElementById('startDateInput'), ei=document.getElementById('endDateInput');
+    const fmt=s=>(s||'').split(' ')[0];
+    if(si) si.value=fmt(currentKlineData[0].date);
+    if(ei) ei.value=fmt(currentKlineData[currentKlineData.length-1].date);
+  }
 }
 
 /* 图表初始化 */

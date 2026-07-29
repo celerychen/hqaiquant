@@ -269,11 +269,13 @@ def _stock_entry_to_df(entry: dict) -> pd.DataFrame:
     return df
 
 
-def fetch_adjust_factors(code: str, last_date: str) -> pd.DataFrame:
+def fetch_adjust_factors(code: str, last_date: str, online: bool = True) -> pd.DataFrame:
     """
     获取单只股票的复权因子，优先读聚合缓存（单文件）。
     返回 DataFrame(columns=['dividOperateDate','foreAdjustFactor','backAdjustFactor'])，
     无因子返回空 DataFrame。
+    online=False 时仅使用本地缓存，绝不访问网络：缓存命中（含偏旧因子）直接沿用，
+    只有完全无缓存才返回空（调用方降级为不复权）。
     """
     from datetime import datetime, timedelta
     code = _normalize_code(code)
@@ -293,7 +295,13 @@ def fetch_adjust_factors(code: str, last_date: str) -> pd.DataFrame:
         if entry.get("query_end", "") >= last_date:
             return _stock_entry_to_df(entry)
 
-    # 缓存未命中 → 在线拉取并写回聚合文件
+    # 缓存未命中或偏旧时的处理
+    if not online:
+        # 离线模式：绝不访问网络。hfq 累积因子对历史仍有效，已有缓存（含 no_factor 标记）
+        # 直接沿用；仅在完全无缓存时才降级为不复权（返回空）。
+        if entry is not None:
+            return _stock_entry_to_df(entry)
+        return pd.DataFrame(columns=["dividOperateDate", "foreAdjustFactor", "backAdjustFactor"])
     try:
         import baostock as bs
         with _bs_lock:
@@ -616,6 +624,7 @@ def get_kline(
     start_date: str = None,
     end_date: str = None,
     limit: int = 750,
+    online: bool = True,
 ) -> pd.DataFrame:
     """
     从 vipdoc 实时解析并复权，返回 K 线 DataFrame。
@@ -637,7 +646,7 @@ def get_kline(
         df = bfq.copy()
     else:
         last_date = bfq.index.max().strftime("%Y-%m-%d")
-        factor_df = fetch_adjust_factors(code, last_date)
+        factor_df = fetch_adjust_factors(code, last_date, online=online)
         qfq, hfq = apply_adjustment(bfq, factor_df)
         if adjust == "qfq":
             df = qfq
@@ -879,6 +888,7 @@ def get_kline_minute(
     start_date: str = None,
     end_date: str = None,
     limit: int = 750,
+    online: bool = True,
 ) -> pd.DataFrame:
     """
     获取分钟线 K 线（5/15/30/60 分钟）。返回列：date, open, high, low, close, volume, pctChg
@@ -917,7 +927,7 @@ def get_kline_minute(
             df = base
         else:
             last_date = base["date"].max().strftime("%Y-%m-%d")
-            factor_df = fetch_adjust_factors(code, last_date)
+            factor_df = fetch_adjust_factors(code, last_date, online=online)
             qfq, hfq = apply_adjust_minute(base, factor_df)
             if adjust == "qfq":
                 df = qfq

@@ -24,6 +24,7 @@
   <button class="nav-btn" id="nav-factor" onclick="switchNav('factor')">📊 因子库</button>
   <button class="nav-btn" id="nav-model" onclick="switchNav('model')">🤖 AI模型构建</button>
   <button class="nav-btn" id="nav-strategy" onclick="switchNav('strategy')">🧠 策略回测</button>
+  <button class="nav-btn" id="nav-market" onclick="switchNav('market')">📈 当日大盘分析</button>
 </div>
 
 <!-- 主体 -->
@@ -525,6 +526,78 @@
     </div>
   </div>
 
+  <!-- 当日大盘分析面板 -->
+  <style>
+    .rps-days{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;}
+    .rps-days label{display:inline-flex;align-items:center;gap:4px;font-size:12px;background:var(--panel);border:1px solid var(--border);padding:4px 8px;border-radius:6px;cursor:pointer;}
+    .rps-scope{display:flex;flex-direction:column;gap:6px;margin:8px 0;}
+    .rps-scope label{font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;}
+    #rps-table{max-height:calc(100vh - 320px);overflow:auto;border:1px solid var(--border);border-radius:6px;margin-top:10px;}
+    .rps-table{width:100%;border-collapse:collapse;font-size:12px;}
+    .rps-table th,.rps-table td{padding:5px 6px;text-align:right;border-bottom:1px solid var(--border);white-space:nowrap;}
+    .rps-table th:first-child,.rps-table td:first-child,.rps-table th:nth-child(2),.rps-table td:nth-child(2),.rps-table th:nth-child(3),.rps-table td:nth-child(3){text-align:left;}
+    .rps-table thead th{position:sticky;top:0;background:var(--panel);color:var(--muted);font-weight:600;z-index:1;}
+    .rps-table tbody tr{cursor:pointer;}
+    .rps-table tbody tr:hover{background:var(--accent-bg);}
+    .rps-hi{color:#f85149;font-weight:700;}
+    .rps-mid{color:#e3a008;}
+    .rps-na{color:var(--muted);}
+    /* 市场宽度摘要卡 */
+    #breadth-card{display:none;margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--panel);}
+    .breadth-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;}
+    .breadth-title{font-size:13px;font-weight:600;color:var(--text);}
+    .breadth-date{font-size:11px;color:var(--muted);}
+    .breadth-stats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
+    .breadth-stat{flex:1;min-width:60px;text-align:center;background:var(--accent-bg);border-radius:6px;padding:6px 4px;}
+    .breadth-stat .bs-v{display:block;font-size:15px;font-weight:700;line-height:1.2;}
+    .breadth-stat .bs-l{display:block;font-size:10px;color:var(--muted);margin-top:2px;}
+    .breadth-bars{display:flex;align-items:flex-end;gap:3px;height:62px;}
+    .breadth-bin{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;}
+    .breadth-bin .bb-pct{font-size:9px;color:var(--muted);margin-bottom:1px;white-space:nowrap;}
+    .breadth-bin .bb-bar{width:100%;border-radius:2px 2px 0 0;}
+    .breadth-labels{display:flex;gap:3px;margin-top:3px;}
+    .breadth-labels span{flex:1;text-align:center;font-size:8px;color:var(--muted);line-height:1.05;word-break:break-all;}
+    .breadth-foot{font-size:10px;color:var(--muted);margin-top:6px;line-height:1.4;}
+  </style>
+  <div class="side-panel" id="panel-market">
+    <div class="sp-section">
+      <h3>RPS 分析系统</h3>
+      <p style="font-size:11px;color:var(--muted);line-height:1.5;margin:0 0 8px;">RPS = 后复权 N 日收益的横截面百分位排名（0~100）。分为两族：个股 RPS（这只票在"全市场/同行业/同概念"里的排名）与板块指数 RPS（板块收益在所有板块间的排名）。</p>
+
+      <label style="font-size:11px;color:var(--muted);">RPS 天数（多选）</label>
+      <div class="rps-days" id="rps-days">
+        <label><input type="checkbox" value="5" checked/>5</label>
+        <label><input type="checkbox" value="10" checked/>10</label>
+        <label><input type="checkbox" value="20" checked/>20</label>
+        <label><input type="checkbox" value="30" checked/>30</label>
+        <label><input type="checkbox" value="60" checked/>60</label>
+        <label><input type="checkbox" value="100" checked/>100</label>
+      </div>
+
+      <label style="font-size:11px;color:var(--muted);">个股 RPS · 排序范围（这只票的 N 日收益在…内的排名）</label>
+      <div class="rps-scope">
+        <label><input type="radio" name="rps-scope" value="all_stock" checked/>全部A股</label>
+        <label><input type="radio" name="rps-scope" value="stock_industry"/>行业内</label>
+        <label><input type="radio" name="rps-scope" value="stock_concept"/>概念内</label>
+      </div>
+      <label style="font-size:11px;color:var(--muted);margin-top:8px;display:block;">板块指数 RPS · 板块(成分股等权)收益在所有板块间的排名</label>
+      <div class="rps-scope">
+        <label><input type="radio" name="rps-scope" value="industry_index"/>行业指数</label>
+        <label><input type="radio" name="rps-scope" value="concept_index"/>概念指数</label>
+      </div>
+
+      <div style="margin-top:8px;">
+        <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">取前 N%（默认按所选最长周期排序，点表头可改）</label>
+        <input type="number" id="rps-toppct" value="20" min="1" max="100" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);"/>
+      </div>
+
+      <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="loadRps()">分析</button>
+      <div id="rps-status" style="font-size:12px;margin-top:8px;color:var(--muted)"></div>
+      <div id="breadth-card"></div>
+      <div id="rps-table"></div>
+    </div>
+  </div>
+
   <!-- 右侧：K线图表区 -->
   <div class="chart-area">
     <div class="chart-toolbar" id="chartToolbar" style="display:none">
@@ -590,7 +663,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260727g"></script>
+<script src="/static/main.js?v=st20260727h"></script>
 
 </body>
 </html>
