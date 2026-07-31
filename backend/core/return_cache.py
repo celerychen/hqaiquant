@@ -195,14 +195,116 @@ def list_sector_indices(root=None):
 
 
 # ─────────────────────────────────────────────
-# 全量构建
+# 全量 / 增量 构建
 # ─────────────────────────────────────────────
-def build_all(root=None, progress_cb=None, only=None):
-    """全量计算并落盘。
+MAX_N = max(N_LIST)  # N 日涨幅所需最大回看交易日数
+
+
+def _source_day_path(code: str, root: str) -> str:
+    """个股/指数原始 .day 文件路径（用于 mtime 新鲜度判断）。"""
+    mkt = "sh" if code.startswith("sh") else "sz"
+    return os.path.join(root, mkt, "lday", code + ".day")
+
+
+def _dates_from_series(idx):
+    return np.array(
+        [int(pd.Timestamp(d).strftime("%Y%m%d")) for d in idx], dtype=np.int64
+    )
+
+
+def _stock_closes_dates(code, root):
+    df = tdx.get_kline(code, adjust="hfq", root=root, limit=None, online=False)
+    if df is None or df.empty or len(df) < 2 or "close" not in df.columns:
+        return None, None
+    closes = df["close"].values.astype(np.float64)
+    dates = _dates_from_series(df["date"].values)
+    return closes, dates
+
+
+def _index_closes_dates(tdx_code, root):
+    df = parse_day_file(tdx_code, root)
+    if df is None or df.empty or len(df) < 2 or "close" not in df.columns:
+        return None, None
+    closes = df["close"].values.astype(np.float64)
+    dates = _dates_from_series(df.index)
+    return closes, dates
+
+
+def _finalize(path, dates, closes, incremental):
+    """写入或增量追加单标的收益缓存。返回 (action, n_rows)，action∈{'full','append','skip'}。
+
+    - incremental 且 .bin 存在、源最新交易日在缓存中：只算新增日、追加，历史行原样复用（不重算）。
+    - incremental 且源历史被改（最新交易日不在源中）：退化全量（保证正确）。
+    - 非 incremental：全量重算。
+    """
+    if incremental and os.path.exists(path):
+        try:
+            old_d, old_a = read_entity_file(path)
+        except Exception:
+            old_d, old_a = None, None
+        if old_d is not None and len(old_d):
+            old_last = int(old_d[-1])
+            if old_last in set(int(x) for x in dates.tolist()):
+                new_mask = dates > old_last
+                new_days = dates[new_mask]
+                if len(new_days) == 0:
+                    return "skip", len(old_d)
+                # 仅最早新交易日前的 MAX_N 根做回看，避免重算整段历史
+                i0 = int(np.argmax(dates == old_last))
+                start = max(0, i0 - MAX_N)
+                sub_arr = _compute_returns_from_closes(closes[start:])
+                sub_dates = dates[start:]
+                idxmap = {int(x): j for j, x in enumerate(sub_dates.tolist())}
+                new_arr = np.stack([sub_arr[idxmap[int(d)]] for d in new_days.tolist()])
+                combined_d = np.concatenate([old_d.astype("<i4"), new_days.astype("<i4")])
+                combined_a = np.concatenate([old_a, new_arr])
+                write_entity_file(path, combined_d, combined_a)
+                return "append", len(new_days)
+            # old_last 不在源中（历史被改/回补）→ 退化全量
+    arr = _compute_returns_from_closes(closes)
+    write_entity_file(path, dates, arr)
+    return "full", len(dates)
+
+
+def _build_one_stock(code, root, incremental):
+    path = os.path.join(STOCK_DIR, f"{code}.bin")
+    day_path = _source_day_path(code, root)
+    # 增量且源未变：跳过解析，直接复用缓存（最快路径）
+    if (
+        incremental
+        and os.path.exists(path)
+        and os.path.exists(day_path)
+        and os.path.getmtime(day_path) <= os.path.getmtime(path)
+    ):
+        return "skip", 0
+    closes, dates = _stock_closes_dates(code, root)
+    if closes is None:
+        return "skip", 0
+    return _finalize(path, dates, closes, incremental)
+
+
+def _build_one_index(scope, tdx_code, name, root, incremental):
+    d = IND_DIR if scope == "industry" else CONCEPT_DIR
+    path = os.path.join(d, f"{_safe_name(name)}.bin")
+    day_path = os.path.join(root, "sh", "lday", tdx_code + ".day")
+    if (
+        incremental
+        and os.path.exists(path)
+        and os.path.exists(day_path)
+        and os.path.getmtime(day_path) <= os.path.getmtime(path)
+    ):
+        return "skip", 0
+    closes, dates = _index_closes_dates(tdx_code, root)
+    if closes is None:
+        return "skip", 0
+    return _finalize(path, dates, closes, incremental)
+
+
+def build_all(root=None, progress_cb=None, only=None, incremental=True):
+    """计算并落盘。incremental=True 时只算/追加新增交易日，历史行从磁盘复用。
 
     only: None=全部; 'stock'/'industry'/'concept' 限定单类。
-    progress_cb(scope, done, total, stats) 可选回调。
-    返回统计 dict。
+    返回统计 dict（含 skip/append/full 计数）。
     """
     root = root or get_config()["vipdoc_root"]
     stats = {
@@ -210,6 +312,8 @@ def build_all(root=None, progress_cb=None, only=None):
         "industry": 0,
         "concept": 0,
         "skip": 0,
+        "append": 0,
+        "full": 0,
         "errors": [],
     }
 
@@ -220,21 +324,27 @@ def build_all(root=None, progress_cb=None, only=None):
             except Exception:
                 pass
 
+    def _count(act):
+        if act == "skip":
+            stats["skip"] += 1
+        elif act == "append":
+            stats["append"] += 1
+        elif act == "full":
+            stats["full"] += 1
+
     # ── 个股（后复权）──
     if only in (None, "stock"):
         codes = [c for c, _ in scan_stocks(root) if _is_stock(c)]
         total = len(codes)
         for i, code in enumerate(codes):
             try:
-                res = compute_stock_returns(code, root=root)
-                if res is None:
-                    stats["skip"] += 1
-                else:
-                    dates, arr = res
-                    write_entity_file(os.path.join(STOCK_DIR, f"{code}.bin"), dates, arr)
-                    stats["stock"] += 1
+                act, _ = _build_one_stock(code, root, incremental)
             except Exception as e:
                 stats["errors"].append(f"stock {code}: {e}")
+                act = "error"
+            if act != "error":
+                _count(act)
+                stats["stock"] += 1
             if (i + 1) % 200 == 0:
                 _emit("stock", i + 1, total)
         _emit("stock", total, total)
@@ -246,20 +356,15 @@ def build_all(root=None, progress_cb=None, only=None):
             continue
         items = [s for s in sectors if s[0] == scope]
         total = len(items)
-        d = IND_DIR if scope == "industry" else CONCEPT_DIR
         for i, (sc, tdx_code, name) in enumerate(items):
             try:
-                res = compute_index_returns(tdx_code, root=root)
-                if res is None:
-                    stats["skip"] += 1
-                else:
-                    dates, arr = res
-                    write_entity_file(
-                        os.path.join(d, f"{_safe_name(name)}.bin"), dates, arr
-                    )
-                    stats[scope] += 1
+                act, _ = _build_one_index(scope, tdx_code, name, root, incremental)
             except Exception as e:
                 stats["errors"].append(f"{scope} {tdx_code}: {e}")
+                act = "error"
+            if act != "error":
+                _count(act)
+                stats[scope] += 1
             if (i + 1) % 50 == 0:
                 _emit(scope, i + 1, total)
         _emit(scope, total, total)
