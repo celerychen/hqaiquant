@@ -904,6 +904,17 @@ def get_kline_minute(
     minutes = {"min5": 5, "min15": 15, "min30": 30, "min60": 60}[period]
 
     cont = MinCacheContainer(code)
+    # 0) 缓存失效检查：源 .lc5 比缓存 .bin 新 → 删除旧 .bin 重新解析。
+    #    否则刷新通达信数据后旧 .bin 仍被返回，分钟线会"少数据"（缺最新几天）。
+    _mkt = "sh" if code.startswith("sh") else "sz"
+    _lc5 = os.path.join(root, _mkt, "fzline", code + ".lc5")
+    if (os.path.exists(_lc5) and os.path.exists(cont.path)
+            and os.path.getmtime(_lc5) > os.path.getmtime(cont.path)):
+        try:
+            os.remove(cont.path)
+        except OSError:
+            pass
+        cont = MinCacheContainer(code)
     # 1) 命中缓存（零计算）
     cached = cont.get(period, adjust)
     if cached is not None:
