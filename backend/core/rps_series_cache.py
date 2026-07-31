@@ -167,6 +167,11 @@ def _build_incremental(tails, codes, progress_cb):
     rps_last = _read_meta()
     if rps_last is None:
         return _build_full(tails, codes, progress_cb)
+    # 防御：meta 的 last_date 超前于 return_cache 实际最大日期（幽灵值/脏 meta），
+    # 此时若直接按 rps_last 比较会永远认为"已处理到未来"而 skip。退化全量重算自愈。
+    max_tail = max(int(tails[c][0][-1]) for c in codes)
+    if rps_last > max_tail:
+        return _build_full(tails, codes, progress_cb)
     candidates = set()
     for code in codes:
         for d in tails[code][0].tolist():
