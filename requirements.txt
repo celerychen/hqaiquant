@@ -1,0 +1,20 @@
+# HQAIQuant 后端运行依赖
+# Python 3.13（项目使用 conda 环境 tdx2026）
+# 安装：pip install -r requirements.txt
+
+fastapi==0.139.0
+uvicorn==0.51.0
+numpy==2.2.6
+pandas==3.0.0
+pytdx==1.72
+pypinyin==0.55.0
+baostock==0.9.1
+scipy==1.18.0
+pandas-ta==0.4.71b0
+
+# 以下为部分策略 / 指标模块的可选依赖（非启动服务端必需）：
+#   matplotlib   —— 指标可视化 / 绘图
+#   xgboost      —— 部分 AI 模型构建
+#   akshare      —— 另类行情数据源
+#   PyQt6        —— 本地桌面工具
+# 如需使用相应功能再单独安装即可。
