@@ -14,10 +14,14 @@ import os
 import re
 import json
 import time
+import errno
+import logging
 import threading
 import socket
 import struct
 from typing import Optional
+
+_logger = logging.getLogger("tdx_source")
 
 import numpy as np
 import pandas as pd
@@ -874,10 +878,46 @@ class MinCacheContainer:
             toc += struct.pack("<BBHIQ", pcode, acode, 0, len(arr), off)
         header = self.MAGIC + bytes([self.VERSION, 0]) + struct.pack("<H", len(items)) + b"\x00" * 24
         raw = header + bytes(toc) + bytes(body)
+        self._save_atomic(raw)
+
+    def _save_atomic(self, raw):
+        """原子写 bin：先写 .tmp 再 os.replace。
+        Windows 下若目标 .bin 正被另一进程(或本进程其他线程)打开，os.replace 会抛
+        [WinError 5] 拒绝访问。这里对“权限/被占用”类错误重试若干次；仍失败则放弃落盘
+        (内存中已算好的结果照常返回给调用方，不影响本次请求)，避免向前端抛“拒绝访问”。
+        """
         tmp = self.path + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(raw)
-        os.replace(tmp, self.path)
+        last_err = None
+        for _ in range(30):
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                os.replace(tmp, self.path)
+                return
+            except PermissionError as e:          # 含 Windows [WinError 5]
+                last_err = e
+                _cleanup_tmp(tmp)
+                time.sleep(0.05)
+            except OSError as e:
+                if e.errno in (errno.EACCES, errno.EPERM):
+                    last_err = e
+                    _cleanup_tmp(tmp)
+                    time.sleep(0.05)
+                else:
+                    raise                       # 其他 OSError(如磁盘满)立即上抛
+        # 重试耗尽：降级——本次不落盘，但内存结果已返回，下次请求会重试写入
+        try:
+            _logger.warning("分钟线缓存写盘降级跳过(并发占用): %s -> %s", self.path, last_err)
+        except Exception:
+            pass
+
+
+def _cleanup_tmp(tmp):
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    except OSError:
+        pass
 
 
 def get_kline_minute(

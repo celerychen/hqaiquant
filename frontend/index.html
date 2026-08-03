@@ -349,6 +349,52 @@
           </div>
         </div>
 
+        <!-- ═══ 均线偏离分位 (MA Inverse) ═══ -->
+        <div class="indicator-group" id="group-MA_INVERSE">
+          <div class="indicator-group-title" onclick="toggleGroup('MA_INVERSE')">▸ 均线偏离分位</div>
+          <div class="indicator-group-body">
+            <div class="params-area inline-params visible">
+              <div class="param-row">
+                <label>均线类型</label>
+                <select id="param-MA_INVERSE-ma_type" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;" onchange="onMaTypeChange('MA_INVERSE')">
+                  <option value="MA" selected>MA（简单均线）</option>
+                  <option value="EMA">EMA（指数均线）</option>
+                  <option value="IIR">IIR（低通滤波）</option>
+                  <option value="ONE_EURO">ONE_EURO（自适应低通）</option>
+                  <option value="JMA">JMA（自适应均线）</option>
+                </select>
+              </div>
+              <div class="param-row" style="margin-top:6px">
+                <label>均线周期 N</label>
+                <input type="number" id="param-MA_INVERSE-N" value="20" min="1" style="width:60px"/>
+              </div>
+              <div class="param-row" style="margin-top:6px">
+                <label>统计窗口 M</label>
+                <input type="number" id="param-MA_INVERSE-M" value="60" min="2" style="width:60px"/>
+              </div>
+              <div class="param-row" style="margin-top:6px">
+                <label>分布假设</label>
+                <select id="param-MA_INVERSE-dist" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
+                  <option value="GAUSS" selected>高斯分布（正态 CDF）</option>
+                  <option value="NONPARAM">非参分布（滚动经验分位）</option>
+                </select>
+              </div>
+              <div class="param-row" id="param-MA_INVERSE-ma_beta-row" style="margin-top:6px;display:none">
+                <label id="param-MA_INVERSE-ma_beta-label">IIR beta</label>
+                <input type="number" id="param-MA_INVERSE-ma_beta" step="0.01" placeholder="默认随类型" style="width:70px"/>
+              </div>
+              <div class="param-row" id="param-MA_INVERSE-ma_phase-row" style="margin-top:6px;display:none">
+                <label>JMA phase（-100~100）</label>
+                <input type="number" id="param-MA_INVERSE-ma_phase" step="1" placeholder="默认 0" style="width:70px"/>
+              </div>
+              <div class="param-row" style="margin-top:6px">
+                <span style="font-size:11px;color:#8b949e">输出 [0,1] 分位，叠加 95% / 5% 虚线（M 须大于 N）；非参分布 = 窗口内百分位排名，无分布假设</span>
+              </div>
+              <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('MA_INVERSE')">添加</button>
+            </div>
+          </div>
+        </div>
+
         <!-- ═══ RSRS 阻力支撑 ═══ -->
         <div class="indicator-group" id="group-RSRS">
           <div class="indicator-group-title" onclick="toggleGroup('RSRS')">▸ RSRS因子</div>
@@ -637,6 +683,7 @@
     <div id="chart-yz-volatility" class="chart-canvas" style="display:none"></div>
     <div id="chart-chop" class="chart-canvas" style="display:none"></div>
     <div id="chart-dmx" class="chart-canvas" style="display:none"></div>
+    <div id="chart-ma-inverse" class="chart-canvas" style="display:none"></div>
     <div id="chart-rsrs" class="chart-canvas" style="display:none"></div>
     <div id="chart-equity" class="chart-canvas"></div>
     </div>
@@ -663,7 +710,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260727h"></script>
+<script src="/static/main.js?v=st20260803e"></script>
 
 </body>
 </html>

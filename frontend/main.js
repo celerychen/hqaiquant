@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260728b";
+const BUILD="st20260803e";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -68,7 +68,7 @@ let addedIndicators=[];
 let currentSignals=[];
 let currentStrategy='boma';
 let chartKline=null,chartVolume=null,chartEquity=null;
-let chartSlope=null,chartMacd=null,chartMacdAtr=null,chartRsi=null,chartKdj=null,chartVol=null,chartRsrs=null,chartYzVolatility=null;
+let chartSlope=null,chartMacd=null,chartMacdAtr=null,chartRsi=null,chartKdj=null,chartVol=null,chartRsrs=null,chartYzVolatility=null,chartChop=null,chartDmx=null,chartMaInverse=null;
 let zigzagData=null;  // ZigZag 指标数据缓存
 let chanData=null;    // 缠论指标数据缓存
 let supertrendData=null; // SuperTrend 指标数据缓存
@@ -91,6 +91,7 @@ const INDICATOR_WINDOWS = {
   'YZ_VOLATILITY': { id: 'chart-yz-volatility', title: 'Yang-Zhang 波动率', yAxis: { scale: true, formatter: v => v!=null ? (v*100).toFixed(2)+'%' : '' } },
   'CHOP':      { id: 'chart-chop',     title: 'CHOP 震荡指标',      yAxis: { scale: false, min: 0, max: 100 } },
   'DMX':       { id: 'chart-dmx',      title: 'DMX 双极性方向指标', yAxis: { scale: true } },
+  'MA_INVERSE':{ id: 'chart-ma-inverse', title: '均线偏离分位 (MA Inverse)', yAxis: { scale: false, min: 0, max: 1 } },
   'EQUITY':    { id: 'chart-equity',   title: '策略净值曲线',       yAxis: { scale: true, formatter: v => v!=null ? '¥'+(v/1e4).toFixed(2)+'万' : '' } }
 };
 
@@ -338,7 +339,7 @@ function renderExternalKline(json, name){
   const ag = document.getElementById('adjustGroup'); if(ag) ag.style.display = json.is_index ? 'none' : 'flex';
   sharedZoom = applyDateWindowToZoom(null);
   Object.values(INDICATOR_WINDOWS).forEach(function(w){ if(w.id!=='chart-equity'){ var el=document.getElementById(w.id); if(el) el.style.display='none'; } });
-  [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx].forEach(function(c){ if(c&&!c.isDisposed()) c.dispose(); });
+  [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx,chartMaInverse].forEach(function(c){ if(c&&!c.isDisposed()) c.dispose(); });
   chartsInitialized=false;
   initCharts();
   renderKline(currentKlineData, currentStockName||name||'');
@@ -371,9 +372,10 @@ function initCharts(){
   chartYzVolatility=echarts.init(document.getElementById('chart-yz-volatility'),'dark');
   chartChop=echarts.init(document.getElementById('chart-chop'),'dark');
   chartDmx=echarts.init(document.getElementById('chart-dmx'),'dark');
+  chartMaInverse=echarts.init(document.getElementById('chart-ma-inverse'),'dark');
 
   // 所有图表实例列表
-  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartDmx, chartEquity];
+  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartDmx, chartMaInverse, chartEquity];
 
   // 统一的缩放同步函数（防止 datazoom 事件递归）
   var _isSyncing = false;
@@ -478,7 +480,7 @@ const CHART_DEFAULT_H = {  // 各图默认高度（与 main.css 保持一致）
   'chart-kline':400, 'chart-volume':200,
   'chart-slope':180, 'chart-macd':180, 'chart-macd-atr':180,
   'chart-rsi':180, 'chart-kdj':180, 'chart-vol':180,
-  'chart-rsrs':180, 'chart-yz-volatility':180, 'chart-equity':280
+  'chart-rsrs':180, 'chart-yz-volatility':180, 'chart-chop':180, 'chart-dmx':180, 'chart-ma-inverse':180, 'chart-equity':280
 };
 const CHART_H_STORAGE_KEY = 'hqaiquant_chart_heights';
 
@@ -495,6 +497,9 @@ function chartInstanceById(id){
     case 'chart-vol': return chartVol;
     case 'chart-rsrs': return chartRsrs;
     case 'chart-yz-volatility': return chartYzVolatility;
+    case 'chart-chop': return chartChop;
+    case 'chart-dmx': return chartDmx;
+    case 'chart-ma-inverse': return chartMaInverse;
     case 'chart-equity': return chartEquity;
     default: return null;
   }
@@ -580,6 +585,7 @@ const INDICATOR_CHARTS = {
   'YZ_VOLATILITY': () => chartYzVolatility,
   'CHOP': () => chartChop,
   'DMX': () => chartDmx,
+  'MA_INVERSE': () => chartMaInverse,
   'EQUITY': () => chartEquity
 
   
@@ -612,7 +618,7 @@ function buildIndicatorSeries(indicators, indName) {
   for (const ind of indicators) {
     const m = {};
     for (const row of ind.data) m[row.date] = row;
-    const keys = Object.keys(ind.data[0] || {}).filter(k => k !== 'date' && k !== 'close');
+    const keys = Object.keys(ind.data[0] || {}).filter(k => k !== 'date' && k !== 'close' && k !== 'MA_LINE');
 
     for (const key of keys) {
       const vals = dates.map(d => m[d] ? m[d][key] ?? null : null);
@@ -722,6 +728,21 @@ function renderIndicatorWindow(indName) {
       ]
     };
     series.forEach(s => { s.markLine = dmxMarkLine; });
+  }
+
+  // 均线偏离分位 (MA Inverse)：叠加 95% 超买 / 5% 超卖 两条水平虚线（区间 [0,1]）
+  if (indName === 'MA_INVERSE') {
+    const maInvMarkLine = {
+      silent: true,
+      symbol: 'none',
+      lineStyle: { type: 'dashed', color: '#6e7681', width: 1 },
+      label: { show: true, position: 'end', color: '#8b949e', fontSize: 10, formatter: p => p.name },
+      data: [
+        { yAxis: 0.95, name: '95% 偏离上轨' },
+        { yAxis: 0.05, name: '5% 偏离下轨' }
+      ]
+    };
+    series.forEach(s => { s.markLine = maInvMarkLine; });
   }
 
   const yAxisConfig = getYAxisConfig(indName);
@@ -901,7 +922,7 @@ async function loadKline(limit){
     // 历史遗留窗口 id（不在 INDICATOR_WINDOWS 中，保留隐藏以防残留）
     ['chart-macd-atr'].forEach(function(id){var el=document.getElementById(id);if(el)el.style.display='none';});
     // 销毁所有图表并重新初始化，避免事件监听器堆积导致缩放卡死
-    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
+    [chartKline,chartVolume,chartEquity,chartSlope,chartMacd,chartMacdAtr,chartRsi,chartKdj,chartVol,chartRsrs,chartYzVolatility,chartChop,chartDmx,chartMaInverse].forEach(function(c){if(c&&!c.isDisposed())c.dispose();});
     chartsInitialized=false;
     initCharts();
     renderKline(currentKlineData,currentStockName||code);
@@ -1230,6 +1251,18 @@ function getParams(name){
   else if(name==='DONCHIAN'){
     p.window=parseInt(document.getElementById('param-DONCHIAN-window').value)||20;
   }
+  else if(name==='MA_INVERSE'){
+    p.ma_type=document.getElementById('param-MA_INVERSE-ma_type').value||'MA';
+    p.N=parseInt(document.getElementById('param-MA_INVERSE-N').value)||20;
+    p.M=parseInt(document.getElementById('param-MA_INVERSE-M').value)||60;
+    if(p.M<=p.N){ toast('统计窗口 M 必须大于均线周期 N','error'); return {}; }
+    // 分位映射方式：GAUSS 高斯（正态 CDF） / NONPARAM 非参（滚动经验分位）
+    p.dist=(document.getElementById('param-MA_INVERSE-dist')||{}).value||'GAUSS';
+    const maInvBeta=document.getElementById('param-MA_INVERSE-ma_beta').value;
+    if(maInvBeta!=='') p.beta=parseFloat(maInvBeta);
+    const maInvPhase=document.getElementById('param-MA_INVERSE-ma_phase').value;
+    if(maInvPhase!=='') p.phase=parseFloat(maInvPhase);
+  }
   else if(name==='ZIGZAG'){
     p.depth=parseInt(document.getElementById('param-ZIGZAG-depth').value)||12;
     p.deviation=parseFloat(document.getElementById('param-ZIGZAG-deviation').value)||5;
@@ -1350,6 +1383,8 @@ async function addIndicator(name){
     } else if(INDICATOR_WINDOWS[name]) {
       // 独立窗口
       renderIndicatorWindow(name);
+      // MA_INVERSE 还需把“选择的均线”叠加到 K 线主图
+      if(name==='MA_INVERSE') renderKlineOverlay();
     }
 
     toast(name+'指标已添加','success');
@@ -1397,6 +1432,8 @@ function removeIndicator(key){
   } else {
     // 独立窗口指标，调用对应的渲染函数
     renderAllIndicatorWindows();
+    // MA_INVERSE 删除后需把 K 线主图上的叠加均线一并清掉
+    if(removed && removed.name==='MA_INVERSE') renderKlineOverlay();
   }
 }
 
@@ -1462,6 +1499,8 @@ function updateAddedList(){
         renderVolume(currentKlineData);
       } else {
         renderAllIndicatorWindows();
+        // MA_INVERSE 删除后需把 K 线主图上的叠加均线一并清掉
+        if(removed.name==='MA_INVERSE') renderKlineOverlay();
       }
     }
   });});
@@ -1918,7 +1957,27 @@ function buildOverlay(klineData){
   const series=[];
   const colors=['#58a6ff','#f0883e','#bc8cff','#56d364','#e3b341'];
   let ci=0;
+  const maInvOverlayNames=new Set();
   for(const ind of addedIndicators){
+    // ── MA_INVERSE：把其“选择的均线”叠加到 K 线主图（分位仍在独立附图）──
+    if(ind.name==='MA_INVERSE'){
+      if(ind.data && ind.data[0] && ('MA_LINE' in ind.data[0])){
+        const m={};for(const row of ind.data)m[row.date]=row;
+        const vals=dates.map(d=>m[d]?m[d]['MA_LINE']??null:null);
+        const mt=(ind.params.ma_type||'MA').toUpperCase();
+        const N=ind.params.N||20;
+        let nm=`均线(${mt}${N})`;
+        if(mt==='IIR'||mt==='ONE_EURO'){ const b=ind.params.beta!=null?ind.params.beta:(mt==='ONE_EURO'?0.05:0.25); nm=`均线(${mt}${N},β${Number(b)})`; }
+        else if(mt==='JMA'){ nm=`均线(${mt}${N},φ${ind.params.phase||0})`; }
+        // 同一根均线可能被“高斯 / 非参”两个分位实例同时引用，主图只画一次
+        if(!maInvOverlayNames.has(nm)){
+          maInvOverlayNames.add(nm);
+          series.push({name:nm,type:'line',data:vals,smooth:false,symbol:'none',
+            lineStyle:{width:1.8,color:'#ffd166'},itemStyle:{color:'#ffd166'},z:10});
+        }
+      }
+      continue;
+    }
     if(!['MA','EMA','BOLL','IIR','ONE_EURO','JMA','DONCHIAN'].includes(ind.name))continue;
     const m={};for(const row of ind.data)m[row.date]=row;
     // 收集所有非空 key（不依赖 ind.data[0]，避免空行导致丢失列）
