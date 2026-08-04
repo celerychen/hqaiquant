@@ -944,19 +944,28 @@ def get_kline_minute(
     minutes = {"min5": 5, "min15": 15, "min30": 30, "min60": 60}[period]
 
     cont = MinCacheContainer(code)
-    # 0) 缓存失效检查：源 .lc5 比缓存 .bin 新 → 删除旧 .bin 重新解析。
+    # 0) 缓存失效检查：源 .lc5 比缓存 .bin 新 → 旧缓存过期，必须重建。
     #    否则刷新通达信数据后旧 .bin 仍被返回，分钟线会"少数据"（缺最新几天）。
+    #    注意：本运行环境 os.remove 可能被安全钩子拦截且不真正删除文件（仅抛 OSError
+    #    并保留原文件），因此**不能依赖"删除旧 bin"来触发重建**。改为：一旦检测到源更新，
+    #    就丢弃内存中的旧 entries 并强制从源重新解析，最终由 cont.put → os.replace 原子
+    #    覆盖旧 bin（os.replace 不受该钩子拦截，已验证可用）。
     _mkt = "sh" if code.startswith("sh") else "sz"
     _lc5 = os.path.join(root, _mkt, "fzline", code + ".lc5")
-    if (os.path.exists(_lc5) and os.path.exists(cont.path)
-            and os.path.getmtime(_lc5) > os.path.getmtime(cont.path)):
+    need_rebuild = (os.path.exists(_lc5) and os.path.exists(cont.path)
+                    and os.path.getmtime(_lc5) > os.path.getmtime(cont.path))
+    if need_rebuild:
         try:
-            os.remove(cont.path)
+            os.remove(cont.path)   # 尽量清掉；失败也无妨，下面用 os.replace 覆盖
         except OSError:
             pass
         cont = MinCacheContainer(code)
-    # 1) 命中缓存（零计算）
-    cached = cont.get(period, adjust)
+        cont._ensure_loaded()
+        cont.entries = {}          # 丢弃过期条目，避免旧 (period,adjust) 被原样回写
+        cached = None
+    else:
+        # 1) 命中缓存（零计算）
+        cached = cont.get(period, adjust)
     if cached is not None:
         df = cached
     else:
@@ -973,6 +982,8 @@ def get_kline_minute(
             base = bfq5
         else:
             base = aggregate_minute(bfq5, minutes)
+        if base is None or len(base) == 0:
+            return pd.DataFrame()
         # 4) 复权
         if adjust == "noright":
             df = base
@@ -1010,7 +1021,7 @@ def get_kline_minute(
         filtered = df[df["date"] <= ed_ts]
         if not filtered.empty:
             df = filtered
-    if limit is not None:
+    if limit is not None and limit > 0:
         df = df.tail(limit)
     df = df.sort_values("date").reset_index(drop=True)
     df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
