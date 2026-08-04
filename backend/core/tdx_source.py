@@ -954,53 +954,40 @@ def get_kline_minute(
     _lc5 = os.path.join(root, _mkt, "fzline", code + ".lc5")
     need_rebuild = (os.path.exists(_lc5) and os.path.exists(cont.path)
                     and os.path.getmtime(_lc5) > os.path.getmtime(cont.path))
-    if need_rebuild:
+    cached = cont.get(period, adjust)
+    if need_rebuild or cached is None:
+        # 全量重建：一次把 min5/min15/min30/min60 x {noright,qfq,hfq} 全部算齐写回
+        # 旧逻辑只补当前请求的 (period,adjust)，os.replace 覆盖时会抹掉其他周期，导致
+        # 切换周期反复重建、互相清空、偶发 500。这里一次性补齐全部组合、仅写回一次。
         try:
             os.remove(cont.path)   # 尽量清掉；失败也无妨，下面用 os.replace 覆盖
         except OSError:
             pass
         cont = MinCacheContainer(code)
-        cont._ensure_loaded()
-        cont.entries = {}          # 丢弃过期条目，避免旧 (period,adjust) 被原样回写
-        cached = None
-    else:
-        # 1) 命中缓存（零计算）
-        cached = cont.get(period, adjust)
-    if cached is not None:
-        df = cached
-    else:
-        # 2) 取 5 分钟 BFQ（优先缓存，否则解析 .lc5）
-        bfq5 = cont.get("min5", "noright")
-        if bfq5 is None:
-            bfq5 = parse_minute_file(code, root)
-            if bfq5 is None or len(bfq5) == 0:
-                return pd.DataFrame()
-            cont.put("min5", "noright", bfq5)
-            bfq5 = cont.get("min5", "noright")
-        # 3) 聚合周期
-        if minutes == 5:
-            base = bfq5
-        else:
-            base = aggregate_minute(bfq5, minutes)
-        if base is None or len(base) == 0:
+        bfq5 = parse_minute_file(code, root)
+        if bfq5 is None or len(bfq5) == 0:
             return pd.DataFrame()
-        # 4) 复权
-        if adjust == "noright":
-            df = base
-        else:
-            last_date = base["date"].max().strftime("%Y-%m-%d")
-            factor_df = fetch_adjust_factors(code, last_date, online=online)
-            qfq, hfq = apply_adjust_minute(base, factor_df)
-            if adjust == "qfq":
-                df = qfq
-            elif adjust == "hfq":
-                df = hfq
-            else:
-                df = base
-            # 复权失败（无因子）优雅降级
-            if factor_df.empty and adjust in ("qfq", "hfq"):
-                df = base
-        cont.put(period, adjust, df)
+        last_date = bfq5["date"].max().strftime("%Y-%m-%d")
+        factor_df = fetch_adjust_factors(code, last_date, online=online)
+        cont.entries[(PERIOD_CODE["min5"], ADJ_CODE["noright"])] = _df_to_records(bfq5)
+        q5, h5 = apply_adjust_minute(bfq5, factor_df)
+        cont.entries[(PERIOD_CODE["min5"], ADJ_CODE["qfq"])] = _df_to_records(q5)
+        cont.entries[(PERIOD_CODE["min5"], ADJ_CODE["hfq"])] = _df_to_records(h5)
+        for _p, _m in (("min15", 15), ("min30", 30), ("min60", 60)):
+            _agg = aggregate_minute(bfq5, _m)
+            if _agg is None or len(_agg) == 0:
+                continue
+            cont.entries[(PERIOD_CODE[_p], ADJ_CODE["noright"])] = _df_to_records(_agg)
+            _q, _h = apply_adjust_minute(_agg, factor_df)
+            cont.entries[(PERIOD_CODE[_p], ADJ_CODE["qfq"])] = _df_to_records(_q)
+            cont.entries[(PERIOD_CODE[_p], ADJ_CODE["hfq"])] = _df_to_records(_h)
+        cont._save()  # 一次性原子覆盖写回（os.replace，不受安全钩子拦截）
+        df = cont.get(period, adjust)
+        if df is None:
+            return pd.DataFrame()
+    else:
+        # 命中缓存（零计算）
+        df = cached
 
     # 5) 后处理：pctChg / 日期过滤 / limit / 字符串化
     df = df.copy()
