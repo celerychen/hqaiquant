@@ -6,9 +6,10 @@ from .base import BaseIndicator, IndicatorRegistry
 
 VALID_MA_TYPES = ("MA", "EMA", "IIR", "ONE_EURO", "JMA")
 # 分位映射方式：
-#   GAUSS    高斯（正态）分布假设：z-score → 标准正态 CDF
+#   GAUSS    高斯（正态）分布假设：对 ratio 做 z-score → 标准正态 CDF
+#   LOGGAUSS 对数高斯分布假设：先对 ratio 取自然对数，再做 z-score → 标准正态 CDF
 #   NONPARAM 非参（经验分布）：滚动窗口内的百分位排名，无任何分布假设
-VALID_DISTS = ("GAUSS", "NONPARAM")
+VALID_DISTS = ("GAUSS", "LOGGAUSS", "NONPARAM")
 
 
 def compute_ma(close, ma_type: str, N: int, beta: float = 0.25, phase: float = 0.0) -> pd.Series:
@@ -64,12 +65,15 @@ def ma_inverse_quantile(close: pd.Series, ma_type: str = "MA", N: int = 20, M: i
 
     计算步骤：
     1. 按 ma_type 计算 close 的 N 日指定均线（支持 MA/EMA/IIR/ONE_EURO/JMA）
-    2. 计算比值 = close / 均线（价均比）
+    2. 计算比值 = close / 均线（价均比，恒 > 0）
     3. 按 dist 指定的方式把价均比映射为分位：
        - GAUSS（高斯分布假设）：
-           用过去 M 根比值的滚动均值与滚动标准差作为基准与尺度（M 必须大于 N）
-           z-score = (比值 - 滚动均值) / 滚动标准差
+           对 ratio 用过去 M 根滚动均值与滚动标准差做 z-score 标准化（M 必须大于 N）
            分位 = 标准正态分布累计分布函数 CDF(z-score)
+       - LOGGAUSS（对数高斯分布假设）：
+           先对 ratio 取自然对数（ratio 恒 > 0，故 log 恒有定义），再在 log 空间做
+           与 GAUSS 相同的 z-score → 正态 CDF。对数变换可压缩右偏、让"价均比"这类
+           下界为 0 的变量更接近正态，对大涨/大跌的相对偏离更对称。
        - NONPARAM（非参 / 经验分布，无分布假设）：
            分位 = 当前比值在过去 M 根窗口内的百分位排名 rolling(M).rank(pct=True)
            即"排名 / 窗口有效样本数"，天然落在 (0,1]，对肥尾与偏态更稳健
@@ -82,7 +86,7 @@ def ma_inverse_quantile(close: pd.Series, ma_type: str = "MA", N: int = 20, M: i
     M : int             统计窗口长度，必须满足 M > N
     beta: float         IIR / ONE_EURO 的额外参数
     phase: float        JMA 的额外参数
-    dist: str           分位映射方式（GAUSS 高斯 / NONPARAM 非参经验分布）
+    dist: str           分位映射方式（GAUSS 高斯 / LOGGAUSS 对数高斯 / NONPARAM 非参经验分布）
 
     返回
     -------
@@ -97,7 +101,7 @@ def ma_inverse_quantile(close: pd.Series, ma_type: str = "MA", N: int = 20, M: i
 
     ma = ma if ma is not None else compute_ma(close, ma_type, N, beta=beta, phase=phase)
 
-    # 2. 价格与均线的比值（ratio=1 表示价格恰好等于均线）
+    # 2. 价格与均线的比值（ratio=1 表示价格恰好等于均线；价格与均线均 > 0，故 ratio 恒 > 0）
     price_ma_ratio = close / ma
 
     if dist == "NONPARAM":
@@ -106,12 +110,19 @@ def ma_inverse_quantile(close: pd.Series, ma_type: str = "MA", N: int = 20, M: i
         rolling_rank = price_ma_ratio.rolling(window=int(M)).rank(pct=True)
         return rolling_rank, ma
 
-    # 3. 过去 M 根价均比的滚动均值与滚动标准差
-    roll_mean = price_ma_ratio.rolling(window=int(M)).mean()
-    roll_std = price_ma_ratio.rolling(window=int(M)).std(ddof=0)  # 总体标准差
+    # GAUSS 与 LOGGAUSS 都走 z-score → 正态 CDF，区别仅在是否先对 ratio 取对数
+    base = price_ma_ratio
+    if dist == "LOGGAUSS":
+        # 对数高斯：先对 price_ma_ratio 取自然对数（ratio 恒 > 0，log 恒有定义）。
+        # 对数空间更接近正态，对右偏且下界为 0 的"价均比"更稳健。
+        base = np.log(price_ma_ratio)
 
-    # 4. z-score标准化（以近 M 根价均比的滚动均值为中枢）
-    z_score = (price_ma_ratio - roll_mean) / roll_std
+    # 3. 过去 M 根 base 的滚动均值与滚动标准差
+    roll_mean = base.rolling(window=int(M)).mean()
+    roll_std = base.rolling(window=int(M)).std(ddof=0)  # 总体标准差
+
+    # 4. z-score标准化（以近 M 根 base 的滚动均值为中枢）
+    z_score = (base - roll_mean) / roll_std
 
     # 5. 高斯累计分布得到分位数（核心指标）
     return norm.cdf(z_score), ma
@@ -131,7 +142,8 @@ class MaInverseIndicator(BaseIndicator):
         M      : 滚动统计窗口（所有类型共有，须 > N）
         beta   : IIR / ONE_EURO 额外参数
         phase  : JMA 额外参数
-        dist   : GAUSS(默认，正态 CDF) / NONPARAM(滚动经验分位，无分布假设)
+        dist   : GAUSS(默认，正态 CDF) / LOGGAUSS(先对价均比取对数再正态 CDF)
+                / NONPARAM(滚动经验分位，无分布假设)
     """
     @property
     def display_name(self) -> str:
@@ -163,7 +175,9 @@ class MaInverseIndicator(BaseIndicator):
 
         dist = str(params.get("dist", "GAUSS")).upper()
         if dist not in VALID_DISTS:
-            raise ValueError(f"dist 必须是 {list(VALID_DISTS)} 之一（GAUSS 高斯 / NONPARAM 非参），收到 {dist}")
+            raise ValueError(
+                f"dist 必须是 {list(VALID_DISTS)} 之一"
+                f"（GAUSS 高斯 / LOGGAUSS 对数高斯 / NONPARAM 非参），收到 {dist}")
 
         q, ma = ma_inverse_quantile(df["close"], ma_type, N, M, beta=beta, phase=phase, dist=dist)
 
@@ -173,8 +187,8 @@ class MaInverseIndicator(BaseIndicator):
             suffix += f"_b{beta:g}"
         elif ma_type == "JMA":
             suffix += f"_p{phase:g}"
-        # 高斯 → MAQ_*，非参经验分位 → MAQNP_*
-        prefix = "MAQ" if dist == "GAUSS" else "MAQNP"
+        # 高斯 → MAQ_*，对数高斯 → MAQLOG_*，非参经验分位 → MAQNP_*
+        prefix = {"GAUSS": "MAQ", "LOGGAUSS": "MAQLOG", "NONPARAM": "MAQNP"}[dist]
         col = f"{prefix}_{suffix}_{N}_{M}"
 
         return pd.DataFrame({

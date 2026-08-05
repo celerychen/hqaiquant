@@ -376,6 +376,7 @@
                 <label>分布假设</label>
                 <select id="param-MA_INVERSE-dist" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:13px;box-sizing:border-box;">
                   <option value="GAUSS" selected>高斯分布（正态 CDF）</option>
+                  <option value="LOGGAUSS">对数高斯（先取对数，再正态 CDF）</option>
                   <option value="NONPARAM">非参分布（滚动经验分位）</option>
                 </select>
               </div>
@@ -388,7 +389,7 @@
                 <input type="number" id="param-MA_INVERSE-ma_phase" step="1" placeholder="默认 0" style="width:70px"/>
               </div>
               <div class="param-row" style="margin-top:6px">
-                <span style="font-size:11px;color:#8b949e">输出 [0,1] 分位，叠加 95% / 5% 虚线（M 须大于 N）；非参分布 = 窗口内百分位排名，无分布假设</span>
+                <span style="font-size:11px;color:#8b949e">输出 [0,1] 分位，叠加 95% / 5% 虚线（M 须大于 N）；非参 = 窗口内百分位排名，无分布假设；对数高斯 = 对价均比取对数后再做正态 CDF</span>
               </div>
               <button class="btn btn-primary btn-sm" style="width:100%;margin-top:4px" onclick="addIndicator('MA_INVERSE')">添加</button>
             </div>
@@ -710,7 +711,7 @@
   <div class="menu-item" data-type="cancel">❌ 取消</div>
 </div>
 
-<script src="/static/main.js?v=st20260803e"></script>
+<script src="/static/main.js?v=st20260805a"></script>
 
 </body>
 </html>

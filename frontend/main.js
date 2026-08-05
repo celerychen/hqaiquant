@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260803e";
+const BUILD="st20260805a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -1256,7 +1256,7 @@ function getParams(name){
     p.N=parseInt(document.getElementById('param-MA_INVERSE-N').value)||20;
     p.M=parseInt(document.getElementById('param-MA_INVERSE-M').value)||60;
     if(p.M<=p.N){ toast('统计窗口 M 必须大于均线周期 N','error'); return {}; }
-    // 分位映射方式：GAUSS 高斯（正态 CDF） / NONPARAM 非参（滚动经验分位）
+    // 分位映射方式：GAUSS 高斯（正态 CDF） / LOGGAUSS 对数高斯（先取对数再正态 CDF） / NONPARAM 非参（滚动经验分位）
     p.dist=(document.getElementById('param-MA_INVERSE-dist')||{}).value||'GAUSS';
     const maInvBeta=document.getElementById('param-MA_INVERSE-ma_beta').value;
     if(maInvBeta!=='') p.beta=parseFloat(maInvBeta);
