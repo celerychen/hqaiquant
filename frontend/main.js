@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260805a";
+const BUILD="st20260805b";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -618,7 +618,23 @@ function buildIndicatorSeries(indicators, indName) {
   for (const ind of indicators) {
     const m = {};
     for (const row of ind.data) m[row.date] = row;
-    const keys = Object.keys(ind.data[0] || {}).filter(k => k !== 'date' && k !== 'close' && k !== 'MA_LINE');
+    const keys = Object.keys(ind.data[0] || {}).filter(k => k !== 'date' && k !== 'close' && k !== 'MA_LINE' && k !== 'SMOOTH_LINE');
+
+    // ── MA_INVERSE：分位曲线的 5 日平滑线（后端固定列 SMOOTH_LINE，橙色虚线，画在同一副图）──
+    if (indName === 'MA_INVERSE' && ind.data && ind.data[0] && ('SMOOTH_LINE' in ind.data[0])) {
+      const smName = `平滑(${((ind.params && ind.params.smooth) || 'JMA').toUpperCase()}5)`;
+      const svals = dates.map(d => m[d] ? m[d]['SMOOTH_LINE'] ?? null : null);
+      series.push({
+        name: smName,
+        type: 'line',
+        data: svals,
+        smooth: false,
+        symbol: 'none',
+        lineStyle: { width: 1.5, color: '#f0883e', type: 'dashed' },
+        itemStyle: { color: '#f0883e' },
+        z: 10
+      });
+    }
 
     for (const key of keys) {
       const vals = dates.map(d => m[d] ? m[d][key] ?? null : null);
@@ -1258,6 +1274,8 @@ function getParams(name){
     if(p.M<=p.N){ toast('统计窗口 M 必须大于均线周期 N','error'); return {}; }
     // 分位映射方式：GAUSS 高斯（正态 CDF） / LOGGAUSS 对数高斯（先取对数再正态 CDF） / NONPARAM 非参（滚动经验分位）
     p.dist=(document.getElementById('param-MA_INVERSE-dist')||{}).value||'GAUSS';
+    // 分位曲线 5 日平滑方式：JMA / ONE_EURO / IIR / NONE（不输出）
+    p.smooth=(document.getElementById('param-MA_INVERSE-smooth')||{}).value||'NONE';
     const maInvBeta=document.getElementById('param-MA_INVERSE-ma_beta').value;
     if(maInvBeta!=='') p.beta=parseFloat(maInvBeta);
     const maInvPhase=document.getElementById('param-MA_INVERSE-ma_phase').value;

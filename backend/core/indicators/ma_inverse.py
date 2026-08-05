@@ -10,6 +10,10 @@ VALID_MA_TYPES = ("MA", "EMA", "IIR", "ONE_EURO", "JMA")
 #   LOGGAUSS 对数高斯分布假设：先对 ratio 取自然对数，再做 z-score → 标准正态 CDF
 #   NONPARAM 非参（经验分布）：滚动窗口内的百分位排名，无任何分布假设
 VALID_DISTS = ("GAUSS", "LOGGAUSS", "NONPARAM")
+# 分位曲线平滑方式（对最终输出曲线做 5 日因果平滑，供附图叠加对比）：
+#   JMA / ONE_EURO / IIR  三种可选平滑器（窗口固定 5）
+#   NONE                  不输出平滑线（默认，保持旧行为）
+VALID_SMOOTH = ("JMA", "ONE_EURO", "IIR", "NONE")
 
 
 def compute_ma(close, ma_type: str, N: int, beta: float = 0.25, phase: float = 0.0) -> pd.Series:
@@ -128,6 +132,40 @@ def ma_inverse_quantile(close: pd.Series, ma_type: str = "MA", N: int = 20, M: i
     return norm.cdf(z_score), ma
 
 
+def smooth_quantile(q, smooth: str = "JMA", N: int = 5,
+                    beta: float = None, phase: float = 0.0) -> pd.Series:
+    """
+    对分位曲线 q 做因果平滑（JMA / ONE_EURO / IIR），返回与 q 等长的 Series。
+
+    用途：把 MA_INVERSE 的最终输出曲线（norm.cdf(z_score) 等）再做 5 日平滑，
+    在附图上叠加一条更缓的参考线。平滑器只使用"当前及过去"的分位值，不引入未来
+    信息（JMA / ONE_EURO / IIR 均为因果递归滤波器）。
+
+    实现要点：q 前 M-1 根为 NaN（滚动窗口预热期），不能直接喂给递归滤波器，
+    否则 NaN 会污染滤波器状态。因此先 dropna 只对有效段滤波，再按原索引回填，
+    开头 NaN 保持 NaN。
+    """
+    smooth = str(smooth or "NONE").upper()
+    if smooth == "NONE":
+        return pd.Series(np.asarray(q, dtype=float))
+    if smooth not in VALID_SMOOTH:
+        raise ValueError(f"smooth 必须是 {list(VALID_SMOOTH)} 之一，收到 {smooth}")
+
+    qs = pd.Series(np.asarray(q, dtype=np.float64))
+    valid = qs.dropna()
+    out = pd.Series(np.nan, index=qs.index)
+    if len(valid) < 2:
+        return out
+
+    # 平滑器专用默认参数（与主均线解耦，固定 5 日窗口）
+    if beta is None:
+        beta = 0.05 if smooth == "ONE_EURO" else 0.25
+    sm = compute_ma(valid.reset_index(drop=True), smooth, int(N), beta=float(beta), phase=float(phase))
+    sm = pd.Series(np.asarray(sm, dtype=np.float64), index=valid.index)
+    out.loc[valid.index] = sm
+    return out
+
+
 @IndicatorRegistry.register("MA_INVERSE")
 class MaInverseIndicator(BaseIndicator):
     """均线偏离分位（MA Inverse）
@@ -144,6 +182,8 @@ class MaInverseIndicator(BaseIndicator):
         phase  : JMA 额外参数
         dist   : GAUSS(默认，正态 CDF) / LOGGAUSS(先对价均比取对数再正态 CDF)
                 / NONPARAM(滚动经验分位，无分布假设)
+        smooth : 对最终输出曲线做 5 日因果平滑并作为附加线输出：
+                JMA / ONE_EURO / IIR（窗口固定 5）；NONE=不输出（默认）
     """
     @property
     def display_name(self) -> str:
@@ -179,6 +219,12 @@ class MaInverseIndicator(BaseIndicator):
                 f"dist 必须是 {list(VALID_DISTS)} 之一"
                 f"（GAUSS 高斯 / LOGGAUSS 对数高斯 / NONPARAM 非参），收到 {dist}")
 
+        smooth = str(params.get("smooth", "NONE")).upper()
+        if smooth not in VALID_SMOOTH:
+            raise ValueError(
+                f"smooth 必须是 {list(VALID_SMOOTH)} 之一"
+                f"（JMA / ONE_EURO / IIR / NONE），收到 {smooth}")
+
         q, ma = ma_inverse_quantile(df["close"], ma_type, N, M, beta=beta, phase=phase, dist=dist)
 
         # 列名自描述，便于同一附图叠加多种均线 / 多种分布对比
@@ -191,7 +237,7 @@ class MaInverseIndicator(BaseIndicator):
         prefix = {"GAUSS": "MAQ", "LOGGAUSS": "MAQLOG", "NONPARAM": "MAQNP"}[dist]
         col = f"{prefix}_{suffix}_{N}_{M}"
 
-        return pd.DataFrame({
+        out = pd.DataFrame({
             "date": df["date"],
             "close": df["close"],
             col: np.asarray(q, dtype=np.float64),
@@ -199,6 +245,11 @@ class MaInverseIndicator(BaseIndicator):
             # 固定列名 MA_LINE，副图渲染时会被 buildIndicatorSeries 过滤掉。
             "MA_LINE": np.asarray(ma, dtype=np.float64),
         })
+        # 分位曲线的 5 日因果平滑线（固定列名 SMOOTH_LINE，画在同一副图）
+        if smooth != "NONE":
+            out["SMOOTH_LINE"] = np.asarray(
+                smooth_quantile(q, smooth, N=5, beta=None, phase=0.0), dtype=np.float64)
+        return out
 
 
 # ====================== 示例运行 ======================
@@ -223,3 +274,12 @@ if __name__ == '__main__':
             q, _ = ma_inverse_quantile(close_series, ma_type=mt, N=20, M=60, dist=dist, **kwargs)
             q = pd.Series(np.asarray(q, dtype=np.float64))
             print(f"{mt:9s} -> min={q.min():.3f} max={q.max():.3f} last={q.iloc[-1]:.3f}")
+
+    # 分位曲线平滑线对比（GAUSS/MA20 基准，三种平滑器各输出一行）
+    print("\n--- smooth (GAUSS/MA20/M60 的分位曲线再做 5 日平滑) ---")
+    q, _ = ma_inverse_quantile(close_series, ma_type="MA", N=20, M=60, dist="GAUSS")
+    q = pd.Series(np.asarray(q, dtype=np.float64))
+    for sm in ("JMA", "ONE_EURO", "IIR"):
+        s = smooth_quantile(q, smooth=sm, N=5)
+        print(f"{sm:9s} -> 有效点 {s.notna().sum()}  末值={s.iloc[-1]:.4f}  "
+              f"与原始末值差={abs(s.iloc[-1] - q.iloc[-1]):.4f}")
