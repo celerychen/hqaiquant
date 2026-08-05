@@ -144,6 +144,8 @@ def smooth_quantile(q, smooth: str = "JMA", N: int = 5,
     实现要点：q 前 M-1 根为 NaN（滚动窗口预热期），不能直接喂给递归滤波器，
     否则 NaN 会污染滤波器状态。因此先 dropna 只对有效段滤波，再按原索引回填，
     开头 NaN 保持 NaN。
+    输出裁剪：递归滤波器（尤其 JMA/IIR）可能过冲，平滑结果强制裁剪到 [0,1]，
+    与分位语义一致（不越出 0~1）。
     """
     smooth = str(smooth or "NONE").upper()
     if smooth == "NONE":
@@ -161,7 +163,7 @@ def smooth_quantile(q, smooth: str = "JMA", N: int = 5,
     if beta is None:
         beta = 0.05 if smooth == "ONE_EURO" else 0.25
     sm = compute_ma(valid.reset_index(drop=True), smooth, int(N), beta=float(beta), phase=float(phase))
-    sm = pd.Series(np.asarray(sm, dtype=np.float64), index=valid.index)
+    sm = pd.Series(np.clip(np.asarray(sm, dtype=np.float64), 0.0, 1.0), index=valid.index)
     out.loc[valid.index] = sm
     return out
 
