@@ -189,7 +189,7 @@ class MaInverseIndicator(BaseIndicator):
     """
     @property
     def display_name(self) -> str:
-        return "均线偏离分位 (MA Inverse)"
+        return "均值回归 (MA Inverse)"
 
     def compute(self, df: pd.DataFrame, params: dict) -> pd.DataFrame:
         ma_type = str(params.get("ma_type", "MA")).upper()
@@ -250,7 +250,7 @@ class MaInverseIndicator(BaseIndicator):
         # 分位曲线的 5 日因果平滑线（固定列名 SMOOTH_LINE，画在同一副图）
         if smooth != "NONE":
             out["SMOOTH_LINE"] = np.asarray(
-                smooth_quantile(q, smooth, N=5, beta=None, phase=0.0), dtype=np.float64)
+                smooth_quantile(q, smooth, N=5, beta=None, phase=0.0), dtype=np.float32)
         return out
 
 

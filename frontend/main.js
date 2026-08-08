@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260805b";
+const BUILD="st20260808a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -91,7 +91,7 @@ const INDICATOR_WINDOWS = {
   'YZ_VOLATILITY': { id: 'chart-yz-volatility', title: 'Yang-Zhang 波动率', yAxis: { scale: true, formatter: v => v!=null ? (v*100).toFixed(2)+'%' : '' } },
   'CHOP':      { id: 'chart-chop',     title: 'CHOP 震荡指标',      yAxis: { scale: false, min: 0, max: 100 } },
   'DMX':       { id: 'chart-dmx',      title: 'DMX 双极性方向指标', yAxis: { scale: true } },
-  'MA_INVERSE':{ id: 'chart-ma-inverse', title: '均线偏离分位 (MA Inverse)', yAxis: { scale: false, min: 0, max: 1 } },
+  'MA_INVERSE':{ id: 'chart-ma-inverse', title: '均值回归 (MA Inverse)', yAxis: { scale: false, min: 0, max: 1 } },
   'EQUITY':    { id: 'chart-equity',   title: '策略净值曲线',       yAxis: { scale: true, formatter: v => v!=null ? '¥'+(v/1e4).toFixed(2)+'万' : '' } }
 };
 
@@ -746,7 +746,7 @@ function renderIndicatorWindow(indName) {
     series.forEach(s => { s.markLine = dmxMarkLine; });
   }
 
-  // 均线偏离分位 (MA Inverse)：叠加 95% 超买 / 5% 超卖 两条水平虚线（区间 [0,1]）
+  // 均值回归 (MA Inverse)：叠加 95% 超买 / 5% 超卖 两条水平虚线（区间 [0,1]）
   if (indName === 'MA_INVERSE') {
     const maInvMarkLine = {
       silent: true,
