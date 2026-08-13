@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260808a";
+const BUILD="st20260813a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -19,7 +19,7 @@ try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
   t.style.cssText='position:fixed;left:4px;bottom:2px;z-index:9999;font:11px monospace;color:#f85149;opacity:.85;pointer-events:none;background:rgba(13,17,23,.6);padding:1px 4px;border-radius:3px;';
   document.body.appendChild(t);}catch(e){}})();
 let currentCode='',currentKlineData=[],currentLimit=750,currentAdjust='qfq';
-let currentPeriod='day';  // day / min5 / min15 / min30 / min60
+let currentPeriod='day';  // day / week / min5 / min15 / min30 / min60
 let currentSource='csv';  // csv 离线CSV源 / tdx 通达信vipdoc实时源
 // 前端内存缓存：key=code|period|adjust|limit|start|end -> API 完整响应。命中则不发网络请求，秒开。
 const klineCache = new Map();
@@ -879,22 +879,33 @@ function renderAllIndicatorWindows() {
   }
 }
 
+// 周期/复权切换时：按当前 currentPeriod / currentAdjust 重新请求并绘制所有已添加指标
+// （addIndicator 内部已按新周期/复权取数、更新 addedIndicators 并重绘叠加层与独立窗口）
+async function refreshAllIndicators(){
+  const names=[...new Set(addedIndicators.map(i=>i.name))];
+  for(const n of names){
+    try{ await addIndicator(n); }catch(e){ console.error('[refreshInd]',n,e); }
+  }
+}
+
 /* 加载K线 */
 // 全局保存最近一次成功加载 K 线时返回的中文名
 let currentStockName='';
 
-async function loadKline(limit){
+async function loadKline(limit, keepIndicators=false){
   const code=document.getElementById('stockCodeInput').value.trim();
   const start=document.getElementById('startDateInput').value.trim();
   const end=document.getElementById('endDateInput').value.trim();
   if(!code)return toast('请输入股票代码','error');
   currentCode=code;if(limit)currentLimit=limit;
-  // 换股票时重置所有指标状态
-  addedIndicators=[];
-  zigzagData=null;  // 重置 ZigZag 数据
-  chanData=null;    // 重置缠论数据
-  supertrendData=null; // 重置 SuperTrend 数据
-  updateAddedList();
+  // 换股票时重置所有指标状态；周期/复权切换(keepIndicators)则保留已添加指标，随后按新周期重算
+  if(!keepIndicators){
+    addedIndicators=[];
+    zigzagData=null;  // 重置 ZigZag 数据
+    chanData=null;    // 重置缠论数据
+    supertrendData=null; // 重置 SuperTrend 数据
+    updateAddedList();
+  }
   // 换股票时清空上一支票的回测绩效，避免老票绩效面板/净值曲线残留
   window.currentEquityData=[];
   window.currentBuyHoldEquity=[];
@@ -943,6 +954,10 @@ async function loadKline(limit){
     initCharts();
     renderKline(currentKlineData,currentStockName||code);
     renderVolume(currentKlineData);
+    // 周期/复权切换(keepIndicators)：保留已添加指标，并按新周期/复权数据源重算+重绘
+    if(keepIndicators && addedIndicators.length){
+      await refreshAllIndicators();
+    }
     // 用实际返回的K线日期范围回填输入框，使显示的起止日期始终与当前周期数据一致。
     // 关键修复：原逻辑「仅当输入框为空才填」，导致切换周期后开始日期仍停在旧周期的值
     // （例如日线 2023-01-01 切到分钟线，后端已 clamp 到 2024-09-09，但输入框不更新）。
@@ -961,22 +976,23 @@ function setAdjust(btn,adjust){
   document.querySelectorAll('#adjustGroup .period-btn').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
   currentAdjust=adjust;
-  loadKline();
+  loadKline(undefined, true);  // 保留已添加指标，并按新复权重算重绘
 }
 function setPeriod(btn,period){
-  // 分钟线仅通达信源可用
-  if(currentSource!=='tdx' && period!=='day'){
-    toast('分钟线仅支持通达信数据源','error');
+  // 周线/分钟线仅通达信源可用
+  const _needsTdx = (period==='week' || /^min\d+$/.test(period));
+  if(currentSource!=='tdx' && _needsTdx){
+    toast(period==='week' ? '周线仅支持通达信数据源' : '分钟线仅支持通达信数据源','error');
     return;
   }
   document.querySelectorAll('#periodGroup .period-btn').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
   // 周期切换：记住当前可见日期窗口，新周期加载后按相同时间范围显示（而非铺满全部历史）
   pendingZoomDateWindow = captureVisibleDateWindow();
-  // 切到分钟线时加载全部分钟数据（否则只取 currentLimit 条，无法覆盖日线窗口）
-  if(/^min\d+$/.test(period)) currentLimit = 0;
+  // 切到分钟线/周线时加载全量数据（否则只取 currentLimit 条，无法覆盖日线窗口）
+  if(/^min\d+$/.test(period) || period==='week') currentLimit = 0;
   currentPeriod=period;
-  loadKline();
+  loadKline(undefined, true);  // 保留已添加指标，并按新周期重算重绘
 }
 // 取当前 K 线可见窗口对应的日期范围（date-only），用于周期切换后保持相同时间显示范围
 function captureVisibleDateWindow(){

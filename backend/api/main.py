@@ -31,6 +31,7 @@ from backend.core.data_fetcher import (
 )
 from backend.core.indicators import IndicatorRegistry
 from backend.core import downloader
+from backend.core.kline_agg import aggregate_daily_to_weekly
 from backend.api.labels import router as labels_router
 from backend.core import tdx_source
 from backend.core.tdx_source import (
@@ -285,7 +286,7 @@ async def get_kline(
     返回 K 线 OHLCV 数据
     格式: [{date, open, high, low, close, volume, pctChg}, ...]
     source: "csv" 离线CSV源（默认）/ "tdx" 通达信vipdoc实时源
-    period: "day"(默认) / min5 / min15 / min30 / min60
+    period: "day"(默认) / week(周线) / min5 / min15 / min30 / min60
     adjust: "qfq" 前复权(默认) / "hfq" 后复权 / "noright" 不复权
     """
     from backend.core.data_fetcher import _normalize_code
@@ -294,7 +295,7 @@ async def get_kline(
     try:
         # limit=None 或 limit<=0 时返回全量数据
         actual_limit = None if (start_date or end_date or not limit or limit <= 0) else limit
-        if source == "tdx" and period and period != "day":
+        if source == "tdx" and period and period not in ("day", "week"):
             from backend.core.tdx_source import get_kline_minute
             df = await run_in_threadpool(
                 get_kline_minute,
@@ -307,6 +308,9 @@ async def get_kline(
                 code, start_date=start_date, end_date=end_date,
                 limit=actual_limit, adjust=adjust, source=source,
             )
+            # 周线：在已复权的日线之上聚合成周 K（指数由 load_stock 强制不复权）
+            if period == "week":
+                df = aggregate_daily_to_weekly(df)
         # 指数无复权概念：前端据此隐藏复权按钮
         adjust_applied = "noright" if is_index else adjust
         if df.empty:
@@ -314,7 +318,7 @@ async def get_kline(
         cols = ["date", "open", "high", "low", "close", "volume", "pctChg"]
         cols = [c for c in cols if c in df.columns]
         records = df[cols].copy()
-        if period and period != "day":
+        if period and period not in ("day", "week"):
             records["date"] = records["date"].astype(str)        # 已是 "YYYY-MM-DD HH:MM"
         else:
             records["date"] = records["date"].astype(str).str[:10]
@@ -350,14 +354,14 @@ class IndicatorRequest(BaseModel):
     end_date: Optional[str] = None
     limit: int = 500
     source: str = "csv"      # csv / tdx
-    period: str = "day"      # day / min5 / min15 / min30 / min60
+    period: str = "day"      # day / week / min5 / min15 / min30 / min60
     adjust: str = "qfq"      # qfq 前复权 / hfq 后复权 / noright 不复权
 
 
 @app.post("/api/indicator")
 async def get_indicator(req: IndicatorRequest):
     """
-    计算技术指标并返回结果（日线 / 分钟线 / 前后复权 均支持）
+    计算技术指标并返回结果（日线 / 周线 / 分钟线 / 前后复权 均支持）
     """
     try:
         period = req.period or "day"
@@ -368,12 +372,16 @@ async def get_indicator(req: IndicatorRequest):
         #    笔/线段/中枢/买卖点划分极敏感，必须全量算再截取。
         #    - tdx + 非日线：走分钟线缓存/聚合，支持复权
         #    - 其余：日线（load_stock 已支持 adjust 复权）
-        if req.source == "tdx" and period != "day":
+        if req.source == "tdx" and period not in ("day", "week"):
             from backend.core.tdx_source import get_kline_minute
             df = get_kline_minute(req.code, period=period, adjust=adjust, limit=None)
             df["date"] = pd.to_datetime(df["date"])   # 还原 datetime 供指标计算
         else:
             df = load_stock(req.code, limit=None, source=req.source, adjust=adjust)
+            # 周线：在已复权的日线之上聚合成周 K，再供各指标计算
+            if period == "week":
+                df = aggregate_daily_to_weekly(df)
+                df["date"] = pd.to_datetime(df["date"])  # 还原 datetime 供指标计算
         if df.empty:
             raise HTTPException(status_code=404, detail=f"股票 {req.code} 无数据")
 
@@ -406,7 +414,7 @@ async def get_indicator(req: IndicatorRequest):
             result = result.tail(req.limit)
 
         # 5. 日期格式化：分钟线保留时分，日线仅日期
-        if period == "day":
+        if period in ("day", "week"):
             result["date"] = result["date"].astype(str).str[:10]
         else:
             result["date"] = pd.to_datetime(result["date"]).dt.strftime("%Y-%m-%d %H:%M")
