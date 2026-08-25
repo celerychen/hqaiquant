@@ -808,7 +808,7 @@ def _records_to_df(arr: np.ndarray) -> pd.DataFrame:
 
 class MinCacheContainer:
     MAGIC = b"TDM1"
-    VERSION = 1
+    VERSION = 2
     HEADER = 32
     TOC_ENTRY = 16
 
@@ -817,12 +817,16 @@ class MinCacheContainer:
         self.path = os.path.join(MIN_CACHE_DIR, self.code + ".bin")
         self.entries = {}          # (pcode, acode) -> numpy 结构化数组
         self._loaded = False
+        self._src_mtime = None     # 构建时源 .lc5 的 mtime（用于失效判断）
+        self._src_size = None      # 构建时源 .lc5 的 size
 
     def _ensure_loaded(self):
         if self._loaded:
             return
         self._loaded = True
         self.entries = {}
+        self._src_mtime = None
+        self._src_size = None
         if not os.path.exists(self.path):
             return
         try:
@@ -834,6 +838,9 @@ class MinCacheContainer:
             return
         if raw[0:4] != self.MAGIC or raw[4] != self.VERSION:
             return
+        # v2 头: [8:16]=src_mtime(int64) [16:24]=src_size(int64)
+        if raw[4] == 2:
+            self._src_mtime, self._src_size = struct.unpack_from("<qq", raw, 8)
         nent = struct.unpack_from("<H", raw, 6)[0]
         for e in range(nent):
             base = self.HEADER + e * self.TOC_ENTRY
@@ -858,6 +865,14 @@ class MinCacheContainer:
             return None
         return _records_to_df(arr)
 
+    def get_source_meta(self):
+        """返回 (src_mtime, src_size)。老格式 bin 为 (None, None) → 触发重建。"""
+        return (self._src_mtime, self._src_size)
+
+    def set_source_meta(self, mtime, size):
+        self._src_mtime = mtime
+        self._src_size = size
+
     def put(self, period: str, adjust: str, df: pd.DataFrame):
         pcode = PERIOD_CODE.get(period, 1)
         acode = ADJ_CODE.get(adjust, 0)
@@ -876,7 +891,11 @@ class MinCacheContainer:
             off = self.HEADER + total_toc + len(body)
             body += arr.tobytes()
             toc += struct.pack("<BBHIQ", pcode, acode, 0, len(arr), off)
-        header = self.MAGIC + bytes([self.VERSION, 0]) + struct.pack("<H", len(items)) + b"\x00" * 24
+        header = (self.MAGIC + bytes([self.VERSION, 0])
+                   + struct.pack("<H", len(items))
+                   + struct.pack("<q", int(self._src_mtime or 0))
+                   + struct.pack("<q", int(self._src_size or 0))
+                   + b"\x00" * 8)
         raw = header + bytes(toc) + bytes(body)
         self._save_atomic(raw)
 
@@ -944,16 +963,26 @@ def get_kline_minute(
     minutes = {"min5": 5, "min15": 15, "min30": 30, "min60": 60}[period]
 
     cont = MinCacheContainer(code)
-    # 0) 缓存失效检查：源 .lc5 比缓存 .bin 新 → 旧缓存过期，必须重建。
-    #    否则刷新通达信数据后旧 .bin 仍被返回，分钟线会"少数据"（缺最新几天）。
-    #    注意：本运行环境 os.remove 可能被安全钩子拦截且不真正删除文件（仅抛 OSError
-    #    并保留原文件），因此**不能依赖"删除旧 bin"来触发重建**。改为：一旦检测到源更新，
-    #    就丢弃内存中的旧 entries 并强制从源重新解析，最终由 cont.put → os.replace 原子
-    #    覆盖旧 bin（os.replace 不受该钩子拦截，已验证可用）。
+    # 0) 缓存失效检查（稳健版）：
+    #    旧逻辑只用「源 .lc5 的 mtime > 缓存 .bin 的 mtime」判断，极易失效——
+    #    任意一次重建都会用 os.replace 把 .bin 的 mtime 刷成"现在"，此后只要
+    #    新 .lc5 的 mtime 不比它新（复制工具保留旧 mtime、或更新瞬间时间序错位），
+    #    就永远不重建，分钟线卡在旧数据（这正是反复出现的 bug）。
+    #    改为：在 .bin 头里记录「构建时源文件的 mtime + size」，每次请求比较
+    #    当前 .lc5 的 (mtime, size) 是否都一致；任一不同即重建。size 能兜住
+    #    "mtime 不变但追加了新 bar" 的情况，彻底消除复发。
     _mkt = "sh" if code.startswith("sh") else "sz"
     _lc5 = os.path.join(root, _mkt, "fzline", code + ".lc5")
-    need_rebuild = (os.path.exists(_lc5) and os.path.exists(cont.path)
-                    and os.path.getmtime(_lc5) > os.path.getmtime(cont.path))
+    need_rebuild = False
+    if os.path.exists(_lc5):
+        if not os.path.exists(cont.path):
+            need_rebuild = True                      # 无缓存 → 构建
+        else:
+            sm, ss = cont.get_source_meta()          # 老格式 bin → (None,None) → 触发重建
+            cm, cs = os.path.getmtime(_lc5), os.path.getsize(_lc5)
+            if sm is None or ss is None or sm != cm or ss != cs:
+                need_rebuild = True
+    # 无源文件：若有旧缓存则继续用，否则下方返回空
     cached = cont.get(period, adjust)
     if need_rebuild or cached is None:
         # 全量重建：一次把 min5/min15/min30/min60 x {noright,qfq,hfq} 全部算齐写回
@@ -981,6 +1010,12 @@ def get_kline_minute(
             _q, _h = apply_adjust_minute(_agg, factor_df)
             cont.entries[(PERIOD_CODE[_p], ADJ_CODE["qfq"])] = _df_to_records(_q)
             cont.entries[(PERIOD_CODE[_p], ADJ_CODE["hfq"])] = _df_to_records(_h)
+        # 记录构建时源文件指纹，供下次请求做失效判断（mtime+size 双校验）
+        try:
+            _cm, _cs = os.path.getmtime(_lc5), os.path.getsize(_lc5)
+        except OSError:
+            _cm, _cs = 0, 0
+        cont.set_source_meta(_cm, _cs)
         cont._save()  # 一次性原子覆盖写回（os.replace，不受安全钩子拦截）
         df = cont.get(period, adjust)
         if df is None:
