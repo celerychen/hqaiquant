@@ -11,7 +11,7 @@ const API='';
 const APP_VERSION="2026-07-10-autochan";
 // SuperTrend 渲染版本戳：ST虚线(阶梯)+ 空头段(绿)↔实体上沿 绿色半透明填充(堆叠面积单边)。改 SuperTrend 渲染后务必手动顶此戳。
 // 否则浏览器沿用旧 ?v 缓存、永远拿到旧 main.js（no-cache 只能挡"未来"缓存，清不掉"已存在"的旧缓存）。
-const BUILD="st20260813a";
+const BUILD="st20260901a";
 console.log('[build]', BUILD, 'SuperTrend=ST虚线 + 空头段绿填充(实体上沿↔ST)');
 window.__BUILD__=BUILD;
 try{ document.title = document.title + ' [' + BUILD + ']'; }catch(e){}
@@ -79,6 +79,10 @@ let pendingZoomDateWindow = null;
 var chartsInitialized = false;
 // 防止 window 级监听（resize/keydown）在每次 loadKline 重新 initCharts 时重复叠加
 var globalListenersBound = false;
+// 侧栏折叠：各面板独立记忆折叠状态；allCharts 提到模块级，供折叠后统一 resize
+var panelCollapsed = { data:false, factor:false, model:false, strategy:false, market:false };
+var currentTab = 'data';
+var allCharts = [];
 
 // 指标窗口配置（模块化管理）- 移除 MACD_ATR（已合并到 MACD）
 const INDICATOR_WINDOWS = {
@@ -194,14 +198,49 @@ function selectStock(idx){
   loadKline();
 }
 
+/* 侧栏折叠模块：折叠后 .chart-area 吃掉面板让出的宽度，需显式 resize 让 canvas 位图跟上容器 */
+function resizeAllCharts(){
+  allCharts.forEach(function(c){
+    if(!c || c.isDisposed()) return;
+    var el = c.getDom();
+    // 隐藏容器(display:none)resize 会把 canvas 压成 0×0，切回来即空白，必须跳过
+    if(!el || el.offsetWidth === 0) return;
+    c.resize();
+  });
+}
+
+// 按 panelCollapsed[currentTab] 应用折叠态；无过渡动画，宽度即时生效故只需 resize 一次
+function applyPanelCollapse(){
+  var collapsed = !!panelCollapsed[currentTab];
+  ['data','factor','strategy','model','market'].forEach(function(t){
+    var p = document.getElementById('panel-'+t);
+    if(p) p.classList.toggle('collapsed', t === currentTab && collapsed);
+  });
+  var tg = document.getElementById('panelToggle');
+  if(tg){
+    tg.classList.toggle('collapsed', collapsed);
+    tg.textContent = collapsed ? '▶' : '◀';
+    tg.title = collapsed ? '展开面板' : '折叠面板';
+  }
+  resizeAllCharts();
+}
+
+// 折叠/展开当前可见面板（各面板折叠状态独立记忆）
+function togglePanel(){
+  panelCollapsed[currentTab] = !panelCollapsed[currentTab];
+  applyPanelCollapse();
+}
+
 /* 导航切换 */
 function switchNav(tab){
+  currentTab = tab;
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('nav-'+tab).classList.add('active');
   ['data','factor','strategy','model','market'].forEach(t=>{const p=document.getElementById('panel-'+t); if(p)p.classList.remove('visible');});
   const cp=document.getElementById('panel-'+tab); if(cp)cp.classList.add('visible');
   // 进入「当日大盘分析」时默认隐藏右侧 K 线区，点表格行后再显示
   const cc=document.getElementById('charts-container'); if(cc) cc.style.display = (tab==='market') ? 'none' : '';
+  applyPanelCollapse(); // 切 tab 后按该面板自己的折叠状态还原
 }
 
 /* RPS 大盘分析 */
@@ -374,8 +413,8 @@ function initCharts(){
   chartDmx=echarts.init(document.getElementById('chart-dmx'),'dark');
   chartMaInverse=echarts.init(document.getElementById('chart-ma-inverse'),'dark');
 
-  // 所有图表实例列表
-  var allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartDmx, chartMaInverse, chartEquity];
+  // 所有图表实例列表（赋值给模块级变量，供折叠/窗口变化时统一 resize）
+  allCharts = [chartKline, chartVolume, chartSlope, chartMacd, chartMacdAtr, chartRsi, chartKdj, chartVol, chartRsrs, chartYzVolatility, chartChop, chartDmx, chartMaInverse, chartEquity];
 
   // 统一的缩放同步函数（防止 datazoom 事件递归）
   var _isSyncing = false;

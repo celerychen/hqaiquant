@@ -13,11 +13,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;backgrou
 .nav-btn.active{color:var(--accent);border-color:var(--accent);background:rgba(88,166,255,.1);}
 
 /* 主体 */
-.main{flex:1;display:flex;overflow:hidden;}
+.main{flex:1;display:flex;overflow:hidden;position:relative;}
 
 /* 左侧面板 */
 .side-panel{width:300px;min-width:240px;background:var(--panel);border-right:1px solid var(--border);display:none;flex-direction:column;overflow-y:auto;flex-shrink:0;}
 .side-panel.visible{display:flex;}
+/* 侧栏折叠：面板宽度归零后由 .chart-area 的 flex:1 吃掉空出的宽度。
+   各图 grid 的 left/right 均为固定像素，故 canvas 变宽后绘图区右边界锚定、左边界自然铺满 */
+.side-panel.collapsed{width:0;min-width:0;overflow:hidden;border-right:none;}
+.panel-toggle{position:absolute;top:50%;left:300px;transform:translateY(-50%);width:14px;height:48px;display:flex;align-items:center;justify-content:center;background:var(--panel);border:1px solid var(--border);border-left:none;border-radius:0 6px 6px 0;color:var(--text-muted);font-size:11px;cursor:pointer;user-select:none;z-index:20;}
+.panel-toggle:hover{color:var(--accent);background:var(--bg);}
+.panel-toggle.collapsed{left:0;}
 .sp-section{border-bottom:1px solid var(--border);padding:14px;}
 .sp-section h3{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:10px;}
 
