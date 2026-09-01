@@ -14,7 +14,7 @@ K 线、技术指标、缠论（笔/线段/中枢/买卖点）、策略回测、
 |----|------|
 | 后端 | Python 3.13 · FastAPI · uvicorn · numpy · pandas · pytdx · pypinyin · baostock |
 | 前端 | 原生 HTML/JS · [ECharts](https://echarts.apache.org/)（本地 `frontend/echarts.min.js`，**无需打包/构建**） |
-| 数据 | 通达信 `vipdoc` 本地日/分钟线，或 `stock_data/tdxdata/tdx_output/` 离线 CSV |
+| 数据 | 通达信 `vipdoc` 本地日线（周线由日线聚合）/ 分钟线，或 `stock_data/tdxdata/tdx_output/` 离线 CSV |
 | 缓存 | 二进制 `.bin`（分钟线 / N 日涨幅 / 每日 RPS 序列），位于 `backend/core/tdx_cache/` |
 
 ---
@@ -81,6 +81,11 @@ pip install -r requirements.txt
 将 CSV 放入 `stock_data/tdxdata/tdx_output/`（列含 `date,open,high,low,close,volume` 等）。
 适合无通达信环境、纯离线研究。
 
+> ⚠ **实操提示**：仓库自带的 `stock_data/tdxdata/tdx_output/` 目录为空，而接口与前端的
+> `source` 默认值都是 `csv` —— 直接请求会返回 404。日常使用请在界面「数据管理」顶部把源
+> 切到 **「通达信」** 并填好 vipdoc 路径（等价于调用 `POST /api/tdx/config`）。
+> 调试后端接口时同样记得带 `?source=tdx`。
+
 > 无论哪种来源，**前/后复权**通过复权因子计算：不复权（BFQ）完全离线；
 > 前复权（QFQ）/ 后复权（HFQ）首次会从 baostock 拉取因子并缓存到
 > `backend/core/tdx_cache/adjust_factors.json`（历史不可变，7 天内无需重复拉取）。
@@ -99,6 +104,12 @@ python -m uvicorn backend.api.main:app --host 0.0.0.0 --port 8888
 bash start.sh          # Linux / macOS / Git Bash
 ```
 
+> ⚠ 方式一里的 `python` 必须是装了依赖的那个环境（即 `tdx2026`）。若终端中的 `python`
+> 指向别处会报 `No module named 'fastapi'`，此时改用该环境的解释器绝对路径，例如：
+> ```bash
+> /c/Users/<你>/miniconda3/envs/tdx2026/python.exe -m uvicorn backend.api.main:app --host 0.0.0.0 --port 8888
+> ```
+
 - 后端日志：`start.sh` 模式写到 `/tmp/hqaiquant.log`；手动启动时自行重定向即可。
 - **改了任意 `.py` 后必须手动重启 uvicorn**；前端 `index.html` / `main.js` 改动只需浏览器硬刷新（Ctrl+Shift+R）。
 - 健康检查：`GET /api/health` → `{"status":"ok",...}`
@@ -114,7 +125,10 @@ http://localhost:8888
 ```
 
 - 根路由 `/` 由后端返回 `frontend/index.html`，ECharts 等静态资源挂载在 `/static`。
-- 顶部四个导航：数据管理 / 因子库 / AI 模型构建 / 策略回测 / 当日大盘分析。
+- 顶部五个导航：数据管理 / 因子库 / AI 模型构建 / 策略回测 / 当日大盘分析。
+- **左侧面板可独立折叠**：每个导航对应一个左侧面板，面板左缘的竖条把手可折叠/展开该面板。
+  折叠后 K 线铺满整个窗口（右边界固定、左边界向左拉伸），再点一次还原。
+  五个面板的折叠状态**各自独立记忆**，切换导航后按该面板自己的状态还原。
 
 ---
 
@@ -122,11 +136,12 @@ http://localhost:8888
 
 | 模块 | 说明 |
 |------|------|
-| K 线 | 日线 / 分钟线（5/15/30/60），前/后/不复权；自动缓存分钟线二进制 |
-| 技术指标 | MA / EMA / MACD / RSI / BOLL / KDJ / VOL，以及 **缠论**（笔/线段/中枢/买卖点） |
+| K 线 | 日线 / **周线** / 分钟线（5/15/30/60），前/后/不复权；分钟线自动缓存为二进制 |
+| 技术指标 | 20 个常规指标 + **缠论**：MA / EMA / MACD / RSI / BOLL / KDJ / VOL / ATR / DMX / CHOP / DONCHIAN / IIR / JMA / ONE_EURO / MA_SLOPE / MA_INVERSE / RSRS / YZ_VOLATILITY / SUPERTREND / ZIGZAG，以及缠论（笔/线段/中枢/买卖点） |
 | 策略回测 | BOMA 策略单次回测 + 参数寻优（Top N），返回净值曲线与绩效指标 |
 | RPS 相对强弱 | 横截面百分位排名，支持「全市场 / 行业 / 概念」多口径与每日 RPS 时间序列 |
 | 板块 | 行业 / 概念成分股等权合成 K 线、板块 RPS |
+| 界面布局 | 五个左侧面板各自可折叠，折叠后图表区铺满窗口；K 线与所有副图共享同一缩放视窗 |
 
 ---
 
@@ -175,8 +190,8 @@ python -m backend.core.build_rps_series [--full]
 | GET  | `/api/tdx/config` · `POST /api/tdx/config` | 读取 / 设置 vipdoc 根目录 |
 | GET  | `/api/tdx/stocks` | 该 vipdoc 下可用股票数量与示例 |
 | POST | `/api/tdx/cache-factors` · `/status` | 批量预拉取复权因子（后台任务） |
-| GET  | `/api/kline/{code}` | K 线 OHLCV（支持日线/分钟线、前/后复权） |
-| POST | `/api/indicator` | 技术指标 / 缠论计算 |
+| GET  | `/api/kline/{code}` | K 线 OHLCV，`period` = `day`(默认)/`week`/`min5`/`min15`/`min30`/`min60`，支持前/后复权 |
+| POST | `/api/indicator` | 技术指标 / 缠论计算（`period` 同上；周线先由日线聚合再计算） |
 | POST | `/api/rps` | RPS 横截面相对强弱排名（多 scope） |
 | GET  | `/api/sector-kline` | 板块（成分股等权）合成 K 线 |
 | POST | `/api/backtest/boma` | BOMA 策略单次回测 |
@@ -200,7 +215,8 @@ hqaiquant/
 │   ├── core/
 │   │   ├── tdx_source.py      # 通达信 vipdoc 解析、复权、分钟线缓存
 │   │   ├── data_fetcher.py    # 离线 CSV 加载
-│   │   ├── indicators.py      # MA/EMA/MACD/RSI/BOLL/KDJ/VOL/缠论 等
+│   │   ├── kline_agg.py       # 日线聚合为周线（ISO 周分组，处理节假日/停牌）
+│   │   ├── indicators/        # 20 个指标 + 缠论，每指标一个 .py，装饰器注册
 │   │   ├── sector_source.py   # 行业 / 概念成分
 │   │   ├── return_cache.py    # N 日涨幅二进制缓存（RTR1）
 │   │   ├── rps_series_cache.py# 每日 RPS 序列二进制缓存（RPS1）
@@ -228,7 +244,7 @@ hqaiquant/
 | `tdx_config.json` | `{"vipdoc_root": "..."}`，通达信行情根目录 |
 | `stock_name_cache.json` | 股票代码→名称缓存 |
 | `adjust_factors.json` | 聚合复权因子（单文件，避免数千小文件） |
-| `min_cache/` | 分钟线二进制缓存（每票一个容器） |
+| `min_cache/` | 分钟线二进制缓存（每票一个容器，以源 `.lc5` 的 mtime+size 指纹判失效） |
 | `ret_cache/` | N 日涨幅二进制（stocks / industries / concepts） |
 | `rps_daily/` | 每日 RPS 序列二进制 + `_meta.json` |
 
@@ -243,4 +259,9 @@ hqaiquant/
 - **K 线返回 404**：确认 `source` 对应的数据已就绪（CSV 文件存在 / vipdoc 路径已配置）。
 - **改了后端代码不生效**：`.py` 改动必须手动重启 uvicorn；`start.sh` 默认带 `--reload` 会自动重载。
 - **RPS 数据停在旧日期**：刷新通达信后，重新运行 §8 的两条 `build_*` 命令（默认增量即可）。
+- **K 线 404 / 无数据**：`source` 默认是 `csv`，而 `stock_data/tdxdata/tdx_output/` 目录为空。
+  在「数据管理」切到通达信源并配置好 vipdoc 路径即可（见 §4）。
+- **分钟线停在旧日期**：分钟线缓存以源 `.lc5` 文件的 `(mtime, size)` 指纹判断失效，
+  通达信更新数据后指纹变化会自动重建，正常无需手工干预。若确需强制重建，在文件管理器中
+  删除 `backend/core/tdx_cache/min_cache/` 下对应标的的 `.bin` 后重新请求即可。
 - **复权数据拉取慢 / 受限流**：baostock 有请求间隔限制；拉一次后本地缓存 7 天，期间无需重复。
