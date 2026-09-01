@@ -1,6 +1,6 @@
 # HQAIQuant · 好芹 AI 量化回测平台
 
-一个面向 A 股的本地量化研究平台：从通达信（vipdoc）或离线 CSV 直接解析行情，提供
+一个面向 A 股的本地量化研究平台：直接解析**通达信（vipdoc）**本地行情，提供
 K 线、技术指标、缠论（笔/线段/中枢/买卖点）、策略回测、以及**横截面相对强弱（RPS）**
 的离线条形缓存与每日 RPS 序列计算。
 
@@ -14,7 +14,7 @@ K 线、技术指标、缠论（笔/线段/中枢/买卖点）、策略回测、
 |----|------|
 | 后端 | Python 3.13 · FastAPI · uvicorn · numpy · pandas · pytdx · pypinyin · baostock |
 | 前端 | 原生 HTML/JS · [ECharts](https://echarts.apache.org/)（本地 `frontend/echarts.min.js`，**无需打包/构建**） |
-| 数据 | 通达信 `vipdoc` 本地日线（周线由日线聚合）/ 分钟线，或 `stock_data/tdxdata/tdx_output/` 离线 CSV |
+| 数据 | 通达信 `vipdoc` 本地日线（周线由日线聚合）/ 分钟线（**当前唯一支持的数据源**） |
 | 缓存 | 二进制 `.bin`（分钟线 / N 日涨幅 / 每日 RPS 序列），位于 `backend/core/tdx_cache/` |
 
 ---
@@ -62,11 +62,12 @@ pip install -r requirements.txt
 >    Linux / macOS 可把 Windows 下的 `vipdoc` 目录拷过去，或挂到等效路径。
 >
 > 只有完成了上面的「安装 + 下载数据」，`vipdoc` 里才有真实的 `.day` / `.lc5` 文件，
-> 本项目才能读到行情。离线 CSV 源（方式 B）则不依赖通达信。
+> 本项目才能读到行情。
 
-平台支持两种行情来源，K 线接口通过 `?source=csv|tdx` 切换，**默认 `csv`**。
+### 行情数据源：通达信 vipdoc（**唯一支持的数据源**）
 
-### 方式 A：通达信 vipdoc 实时源（推荐，功能最全）
+> ⚠ **当前版本仅支持通达信（vipdoc）这一个数据源**。离线 CSV 源（`source=csv`）已不再维护、
+> 不再支持，请勿使用；历史代码里残留的 `source=csv` 入参可忽略。
 
 把行情目录指到本机通达信安装路径下的 `vipdoc`：
 
@@ -76,17 +77,11 @@ pip install -r requirements.txt
 
 要求该目录下至少存在 `sh/lday`、`sz/lday`（或 `bj/lday`）子目录。
 
-### 方式 B：离线 CSV 源
+> **实操提示**：仓库根目录的 `stock_data/tdxdata/tdx_output/` 是历史遗留的离线 CSV 目录，
+> 现已为空且不再使用。K 线 / 指标接口通过 `source` 参数选择数据源，**当前仅 `source=tdx`
+> 有效**（`source=csv` 为历史遗留、不再支持）。请确保已配置通达信 vipdoc 路径（见上）。
 
-将 CSV 放入 `stock_data/tdxdata/tdx_output/`（列含 `date,open,high,low,close,volume` 等）。
-适合无通达信环境、纯离线研究。
-
-> ⚠ **实操提示**：仓库自带的 `stock_data/tdxdata/tdx_output/` 目录为空，而接口与前端的
-> `source` 默认值都是 `csv` —— 直接请求会返回 404。日常使用请在界面「数据管理」顶部把源
-> 切到 **「通达信」** 并填好 vipdoc 路径（等价于调用 `POST /api/tdx/config`）。
-> 调试后端接口时同样记得带 `?source=tdx`。
-
-> 无论哪种来源，**前/后复权**通过复权因子计算：不复权（BFQ）完全离线；
+> **前/后复权**通过复权因子计算：不复权（BFQ）完全离线；
 > 前复权（QFQ）/ 后复权（HFQ）首次会从 baostock 拉取因子并缓存到
 > `backend/core/tdx_cache/adjust_factors.json`（历史不可变，7 天内无需重复拉取）。
 
@@ -100,9 +95,16 @@ cd /path/to/hqaiquant
 # 方式一：直接启动（端口 8888）
 python -m uvicorn backend.api.main:app --host 0.0.0.0 --port 8888
 
-# 方式二：用自带脚本（自动选 tdx2026 环境、停掉旧进程、后台运行、写日志）
-bash start.sh          # Linux / macOS / Git Bash
+# 方式二：Windows —— 直接双击 start.bat
+#   自动定位 tdx2026 环境 → 停掉 8888 旧进程 → 后台启动 → 就绪后自动打开浏览器
+
+# 方式三：Linux / macOS / Git Bash
+bash start.sh          # 同上，日志写到 /tmp/hqaiquant.log
 ```
+
+> 两个脚本都会：自动挑 `tdx2026` 环境、占用端口时先停旧进程、后台启动带 `--reload`、
+> 轮询等待服务就绪。`start.bat` 把服务放在**独立的最小化窗口**里，关闭启动窗口不会停服
+> （要停就关掉那个最小化窗口）；日志落在项目根的 `backend.log`。
 
 > ⚠ 方式一里的 `python` 必须是装了依赖的那个环境（即 `tdx2026`）。若终端中的 `python`
 > 指向别处会报 `No module named 'fastapi'`，此时改用该环境的解释器绝对路径，例如：
@@ -214,7 +216,7 @@ hqaiquant/
 │   │   └── labels.py          # 用户标注 API
 │   ├── core/
 │   │   ├── tdx_source.py      # 通达信 vipdoc 解析、复权、分钟线缓存
-│   │   ├── data_fetcher.py    # 离线 CSV 加载
+│   │   ├── data_fetcher.py    # 行情加载（CSV 加载器已废弃，现仅取 tdx_source）
 │   │   ├── kline_agg.py       # 日线聚合为周线（ISO 周分组，处理节假日/停牌）
 │   │   ├── indicators/        # 20 个指标 + 缠论，每指标一个 .py，装饰器注册
 │   │   ├── sector_source.py   # 行业 / 概念成分
@@ -228,8 +230,9 @@ hqaiquant/
 ├── frontend/
 │   ├── index.html · main.js · main.css
 │   └── echarts.min.js         # 本地 ECharts，无需联网
-├── stock_data/tdxdata/tdx_output/  # 离线 CSV 数据源（默认 source=csv）
-├── start.sh                   # 一键启动脚本
+├── stock_data/tdxdata/tdx_output/  # 历史遗留离线 CSV 目录（已废弃，不再使用）
+├── start.bat                  # 一键启动（Windows 双击）
+├── start.sh                   # 一键启动（Linux / macOS / Git Bash）
 └── requirements.txt           # 依赖清单
 ```
 
@@ -256,11 +259,11 @@ hqaiquant/
 
 - **启动报 `No module named 'backend'`**：请在项目根目录（`hqaiquant/`）下运行 `uvicorn`，
   后端已把根目录加入 `sys.path`。
-- **K 线返回 404**：确认 `source` 对应的数据已就绪（CSV 文件存在 / vipdoc 路径已配置）。
+- **K 线返回 404**：确认通达信 vipdoc 路径已正确配置（见 §4），且已下载行情数据。仅支持通达信数据源。
 - **改了后端代码不生效**：`.py` 改动必须手动重启 uvicorn；`start.sh` 默认带 `--reload` 会自动重载。
 - **RPS 数据停在旧日期**：刷新通达信后，重新运行 §8 的两条 `build_*` 命令（默认增量即可）。
-- **K 线 404 / 无数据**：`source` 默认是 `csv`，而 `stock_data/tdxdata/tdx_output/` 目录为空。
-  在「数据管理」切到通达信源并配置好 vipdoc 路径即可（见 §4）。
+- **K 线 404 / 无数据**：当前仅支持通达信源；确认 vipdoc 路径已配置且已下载行情（见 §4）。
+  `stock_data/tdxdata/tdx_output/` 为历史遗留的离线 CSV 目录，已废弃不再使用。
 - **分钟线停在旧日期**：分钟线缓存以源 `.lc5` 文件的 `(mtime, size)` 指纹判断失效，
   通达信更新数据后指纹变化会自动重建，正常无需手工干预。若确需强制重建，在文件管理器中
   删除 `backend/core/tdx_cache/min_cache/` 下对应标的的 `.bin` 后重新请求即可。
